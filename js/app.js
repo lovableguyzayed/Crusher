@@ -127,6 +127,47 @@
   function by(list, key, val) { var o = {}; list.forEach(function (x) { var k = key(x); o[k] = (o[k] || 0) + num(val(x)); }); return o; }
 
   // ---------- ledger maths ----------
+  // ---------- party names ----------
+  function cleanName(v) { return String(v == null ? '' : v).trim().replace(/\s+/g, ' ').toUpperCase(); }
+  // The saved spelling when this party exists, otherwise the tidied new name.
+  function resolveParty(v) {
+    var n = cleanName(v), p = db.parties.find(function (x) { return cleanName(x.name) === n; });
+    return p ? p.name : n;
+  }
+  function hasParty(name) { return db.parties.some(function (p) { return p.name === name; }); }
+  function addParty(name) { if (!hasParty(name)) db.parties.push({ id: uid(), name: name, phone: '', address: '', opening: 0 }); }
+  function editDistance(a, b) {
+    var row = [], i, j;
+    for (j = 0; j <= b.length; j++) row[j] = j;
+    for (i = 1; i <= a.length; i++) {
+      var diag = row[0]; row[0] = i;
+      for (j = 1; j <= b.length; j++) { var up = row[j]; row[j] = Math.min(up + 1, row[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1)); diag = up; }
+    }
+    return row[b.length];
+  }
+  function closeWord(a, b, minPrefix) {
+    if (a === b) return true;
+    var len = Math.min(a.length, b.length);
+    if (len >= minPrefix && (a.indexOf(b) === 0 || b.indexOf(a) === 0)) return true;
+    return len >= 5 && a[0] === b[0] && editDistance(a, b) <= (len >= 8 ? 2 : 1);
+  }
+  // Probably one party spelled two ways: SHARMA CONST / SHARMA CONSTRUCTION / SHARMA CONSTRUCTON
+  function similarName(a, b) {
+    var words = function (n) { return cleanName(n).replace(/\bM\/S\b\.?/g, ' ').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim().split(' '); };
+    var x = words(a), y = words(b), digits = function (w) { return w.join(' ').replace(/[^0-9]+/g, ' ').trim(); };
+    if (!x[0] || !y[0] || digits(x) !== digits(y)) return false; // SITE 1 and SITE 2 are different
+    var jx = x.join(''), jy = y.join('');
+    if (jx === jy || (Math.min(jx.length, jy.length) >= 6 && editDistance(jx, jy) <= 1)) return true;
+    var s = x.length <= y.length ? x : y, l = s === x ? y : x;
+    return closeWord(s[0], l[0], 4) && s.slice(1).every(function (w) { return l.slice(1).some(function (v) { return closeWord(w, v, 3); }); });
+  }
+  function similarParties(name) {
+    return db.parties.map(function (p) { return p.name; }).filter(function (n) { return n !== name && n !== 'CASH SALE' && similarName(n, name); }).slice(0, 3);
+  }
+  function usePartyButtons(names) {
+    return '<div class="form-actions" style="margin-top:8px">' + names.map(function (n) { return '<button class="usc-btn" type="button" data-action="use-party" data-name="' + esc(n) + '">Use ' + esc(n) + '</button>'; }).join('') + '</div>';
+  }
+
   function partyLedger(name) {
     var p = db.parties.find(function (x) { return x.name === name; }) || { opening: 0 };
     var sales = db.entries.filter(function (e) { return e.party === name; });
@@ -372,10 +413,10 @@
     return { date: today(), time: t, shift: 'AUTO', token: db.nextToken, vehicle: '', place: 'LOCAL', party: '', material: db.materials[0] ? db.materials[0].name : '', weight: '', royalty: '', mode: 'Cash', rate: '', dala: '', amount: '', driver: '', remarks: '' };
   }
 
-  // Draft flags: timeSet / rateSet are true once the person has typed their own date-time / rate.
-  // Until then the time follows the clock and the rate follows the Price List.
+  // Draft flags: timeSet / rateSet / tokenSet are true once the person has typed their own value.
+  // Until then the time follows the clock, the rate the Price List and the token the next free number.
   function draftFromEntry(x) {
-    var d = Object.assign({}, x, { timeSet: true, rateSet: !!(num(x.rate) || num(x.amount)) });
+    var d = Object.assign({}, x, { timeSet: true, tokenSet: true, rateSet: !!(num(x.rate) || num(x.amount)) });
     if (x.shift === shiftOf(x.time)) d.shift = 'AUTO';
     // an amount that is simply TON × rate stays blank, so it is worked out again when TON or rate changes
     if (Math.abs(num(x.amount) - round2(num(x.weight) * num(x.rate))) < 0.01) d.amount = '';
@@ -398,6 +439,7 @@
       if (found && state.editId !== arg) { state.editId = arg; e = state.draft = draftFromEntry(found); }
     } else if (state.editId) { state.editId = null; e = state.draft = null; }
     if (!e) e = state.draft = blankEntry();
+    if (!e.tokenSet) e.token = db.nextToken;
     followClock(e);
     var rate = e.rateSet ? e.rate : rateOf(e.material) || '';
     var autoShift = shiftOf(e.time);
@@ -440,7 +482,7 @@
 
   function readEntryForm(f) {
     var g = function (n) { return f.elements[n].value.trim(); };
-    return { date: g('date'), time: g('time'), shift: g('shift'), token: g('token'), vehicle: g('vehicle').toUpperCase().replace(/\s+/g, ''), place: g('place'), party: g('party').toUpperCase(), material: g('material'), weight: g('weight'), royalty: g('royalty'), rate: g('rate'), mode: g('mode'), dala: g('dala'), amount: g('amount'), driver: g('driver'), remarks: g('remarks') };
+    return { date: g('date'), time: g('time'), shift: g('shift'), token: g('token'), vehicle: g('vehicle').toUpperCase().replace(/\s+/g, ''), place: g('place'), party: resolveParty(g('party')), material: g('material'), weight: g('weight'), royalty: g('royalty'), rate: g('rate'), mode: g('mode'), dala: g('dala'), amount: g('amount'), driver: g('driver'), remarks: g('remarks') };
   }
   function entryComputed(d) {
     var w = num(d.weight), r = num(d.rate);
@@ -471,6 +513,13 @@
     if (!amt) w.push('Amount is ₹ 0.');
     else if (old && calc && d.amount !== '' && num(old.amount) === amt && Math.abs(calc - amt) >= 0.01 && (num(old.weight) !== ton0 || num(old.rate) !== num(d.rate) || old.material !== d.material)) w.push('Amount is still the old ' + inr(amt) + ', but TON × rate is now ' + inr(calc) + '.');
     else if (!old && calc && (amt > calc * 2 || amt < calc / 2)) w.push('Amount is ' + inr(amt) + ', but TON × rate is ' + inr(calc) + '.');
+    var reg = function (x) { return regDateOf(x.date, x.time, x.shift === 'AUTO' ? shiftOf(x.time) : x.shift); };
+    if (d.token && (!old || String(old.token) !== d.token || regDate(old) !== reg(d))) {
+      var twin = db.entries.find(function (x) { return x.id !== state.editId && String(x.token) === d.token && regDate(x) === reg(d); });
+      if (twin) w.push('Token ' + d.token + ' is already used by ' + twin.vehicle + ' in this register.');
+      else if (!old && db.entries.length && parseInt(d.token, 10) > db.nextToken + 50) w.push('Token ' + d.token + ' is far ahead of the next number, ' + db.nextToken + '.');
+    }
+    if (!hasParty(d.party) && similarParties(d.party).length) w.push(d.party + ' is a new name. Is it the same as ' + similarParties(d.party).join(' or ') + '?');
     return w.join(' ');
   }
   function saveLabel() { return state.editId ? 'Update Entry' : 'Save Entry'; }
@@ -498,8 +547,15 @@
     f.elements.date.value = state.draft.date; f.elements.time.value = state.draft.time;
     updateEntryHints();
   }
+  function refreshToken(f) {
+    if (state.draft.tokenSet || String(state.draft.token) === String(db.nextToken)) return;
+    f.elements.token.value = state.draft.token = db.nextToken;
+  }
   function saveEntry(f) {
+    document.getElementById('toast').classList.remove('show'); // an earlier "saved" must not sit beside a new CHECK
     refreshClock(f);
+    sync();
+    refreshToken(f);
     var d = readEntryForm(f);
     f.querySelectorAll('.usc-field').forEach(function (x) { x.classList.remove('is-error'); });
     var err = validateEntry(d), status = document.getElementById('entry-status');
@@ -507,11 +563,10 @@
       var el = f.elements[err.field]; el.closest('.usc-field').classList.add('is-error');
       status.className = 'usc-hint danger-text'; status.textContent = err.msg; el.focus(); return;
     }
-    sync();
     var warn = entryWarnings(d);
     if (warn && state.warned !== warn) {
       state.warned = warn;
-      status.className = 'usc-hint danger-text'; status.textContent = 'CHECK: ' + warn + ' If it is correct, press Save anyway.';
+      status.className = 'usc-hint danger-text'; status.innerHTML = esc('CHECK: ' + warn + ' To save it as written, press Save anyway.') + (hasParty(d.party) ? '' : usePartyButtons(similarParties(d.party)));
       f.querySelector('button[type=submit]').textContent = 'Save anyway'; return;
     }
     var i = state.editId ? db.entries.findIndex(function (x) { return x.id === state.editId; }) : -1;
@@ -523,7 +578,7 @@
       mode: d.mode, rate: num(d.rate), dala: num(d.dala), amount: d.amount === '' ? entryComputed(d) : round2(num(d.amount)),
       driver: d.driver, remarks: d.remarks, createdAt: new Date().toISOString()
     };
-    if (!db.parties.some(function (p) { return p.name === rec.party; })) db.parties.push({ id: uid(), name: rec.party, phone: '', address: '', opening: 0 });
+    var newParty = !hasParty(rec.party); addParty(rec.party);
     if (rec.driver && !db.drivers.some(function (x) { return x.name.toUpperCase() === rec.driver.toUpperCase(); })) db.drivers.push({ id: uid(), name: rec.driver, phone: '', vehicle: rec.vehicle, transporter: '' });
     if (state.editId) {
       rec.createdAt = db.entries[i].createdAt; db.entries[i] = rec;
@@ -534,7 +589,7 @@
     if (!save()) { status.className = 'usc-hint danger-text'; status.textContent = NOT_SAVED + '. The form is still filled; download a backup from Settings.'; return; }
     var wasEdit = !!state.editId;
     state.editId = null; state.draft = null;
-    toast((wasEdit ? 'Entry updated — ' : 'Entry saved — ') + rec.vehicle + ', ' + ton(rec.weight) + ' TON, ' + inr(rec.amount));
+    toast((wasEdit ? 'Entry updated — ' : 'Entry saved — ') + rec.vehicle + ', ' + ton(rec.weight) + ' TON, ' + inr(rec.amount) + (newParty ? '. New customer added: ' + rec.party : ''), newParty ? 5000 : 0);
     if (wasEdit) location.hash = '#sales'; else render();
   }
 
@@ -599,7 +654,7 @@
       return '<tr><td><a href="#party/' + encodeURIComponent(x.p.name) + '"><b>' + esc(x.p.name) + '</b></a></td><td>' + esc(x.p.phone) + '</td><td class="num">' + x.l.trips + '</td><td class="num">' + ton(x.l.qty) + '</td><td class="num">' + inr(x.l.billed) + '</td><td class="num">' + inr(x.l.paid) + '</td><td class="num ' + (x.l.balance > 0.5 ? 'danger-text' : '') + '">' + inr(x.l.balance) + '</td>' +
         '<td><div class="row-actions"><button class="usc-btn" data-action="receive" data-party="' + esc(x.p.name) + '">Receive</button><button class="usc-btn" data-action="edit-party" data-id="' + x.p.id + '">Edit</button></div></td></tr>';
     }), '<tr><td colspan="4">Total</td><td class="num">' + inr(tot[0]) + '</td><td class="num">' + inr(tot[1]) + '</td><td class="num">' + inr(tot[2]) + '</td><td></td></tr>'),
-      '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="edit-party">' + icon('plus', 16) + 'Add Customer</button>') +
+      (db.parties.length > 1 ? '<button class="usc-btn usc-btn-sm" data-action="merge-party">Merge Duplicates</button>' : '') + '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="edit-party">' + icon('plus', 16) + 'Add Customer</button>') +
       '<p class="muted small">Billed = opening balance + Credit (Bill Sale) entries. Cash, GPay and UPI sales are paid on the spot and do not add to the balance.</p>';
   }
 
@@ -621,7 +676,7 @@
       bal += r.debit - r.credit;
       return '<tr><td>' + fmtDate(r.date) + '</td><td>' + esc(r.text) + '</td><td class="num">' + (r.debit ? inr(r.debit) : '') + '</td><td class="num">' + (r.credit ? inr(r.credit) : '') + '</td><td class="num">' + inr(bal) + '</td><td>' + (r.id ? '<div class="row-actions"><a class="usc-btn" href="#challan/' + r.id + '">Challan</a></div>' : '') + '</td></tr>';
     });
-    return '<div class="toolbar no-print"><a class="usc-btn" href="#parties">‹ All customers</a><button class="usc-btn usc-btn-primary" data-action="receive" data-party="' + esc(name) + '">' + icon('plus') + 'Receive Payment</button><button class="usc-btn" data-action="export-party" data-party="' + esc(name) + '">' + icon('download') + 'Export Excel</button><button class="usc-btn" data-action="print">' + icon('print') + 'Print</button></div>' +
+    return '<div class="toolbar no-print"><a class="usc-btn" href="#parties">‹ All customers</a><button class="usc-btn usc-btn-primary" data-action="receive" data-party="' + esc(name) + '">' + icon('plus') + 'Receive Payment</button>' + (db.parties.length > 1 ? '<button class="usc-btn" data-action="merge-party" data-party="' + esc(name) + '">Merge</button>' : '') + '<button class="usc-btn" data-action="export-party" data-party="' + esc(name) + '">' + icon('download') + 'Export Excel</button><button class="usc-btn" data-action="print">' + icon('print') + 'Print</button></div>' +
       '<div class="kpis">' + stat('users', 'Customer', esc(name), esc(p.phone || 'No phone')) + stat('rupee', 'Total Billed', money(l.billed), 'Credit sales') + stat('wallet', 'Paid', money(l.paid), 'Payments received') + stat('doc', 'Balance', money(l.balance), l.balance > 0.5 ? 'Pending' : 'Settled', l.balance > 0.5) + '</div>' +
       card('Ledger — ' + esc(name), table(['Date', 'Particulars', '#Debit (₹)', '#Credit (₹)', '#Balance (₹)', ''], body, '<tr><td colspan="2">Closing balance</td><td class="num">' + inr(l.billed) + '</td><td class="num">' + inr(l.paid) + '</td><td class="num">' + inr(l.balance) + '</td><td></td></tr>', 'No transactions yet.'));
   }
@@ -789,7 +844,7 @@
       sync();
       var wrong = ['amount', 'qty', 'rate', 'opening'].find(function (k) { return data[k] && !isNumber(k === 'opening' ? data[k].replace(/^-/, '') : data[k]); });
       var err = (data.date === '' ? 'MISSING: Date' : wrong ? '"' + data[wrong] + '" is not a correct number' : '') || onSubmit(data) || (save() ? '' : NOT_SAVED);
-      if (err) { dlg.querySelector('[data-err]').textContent = err; return; }
+      if (err) { dlg.querySelector('[data-err]').innerHTML = err.html || esc(err); return; }
       dlg.close(); render(); if (doneMsg) toast(doneMsg(data));
     });
     dlg.querySelectorAll('[data-close]').forEach(function (b) { b.addEventListener('click', function () { dlg.close(); }); });
@@ -797,27 +852,33 @@
     var first = form.querySelector('input:not([type=date]),select'); if (first) first.focus();
   }
   function receiveDialog(party) {
+    var asked = '';
     openDialog('Receive Payment',
       field('Date', input('date', today(), 'type="date"')) + field('Customer', input('party', party || '', 'list="dl-p2" autocomplete="off"') + datalist('dl-p2', partyNames())) +
       field('Amount (₹)', input('amount', '', 'inputmode="decimal"')) + field('Mode', select('mode', U.PAYMENT_MODES.filter(function (m) { return m !== 'Credit'; }).concat(['Cheque']), 'Cash')) +
       field('Remark', input('remark', ''), 'full'),
       function (d) {
-        d.party = d.party.toUpperCase();
+        d.party = resolveParty(d.party);
         if (!d.party) return 'MISSING: Customer';
         if (!(num(d.amount) > 0)) return 'MISSING: Amount';
-        if (!db.parties.some(function (p) { return p.name === d.party; })) db.parties.push({ id: uid(), name: d.party, phone: '', address: '', opening: 0 });
+        var like = hasParty(d.party) || asked === d.party ? [] : similarParties(d.party);
+        if (like.length) { asked = d.party; return { html: esc('CHECK: ' + d.party + ' is a new name. Is it the same as ' + like.join(' or ') + '? If it is a new customer, press Save again.') + usePartyButtons(like) }; }
+        addParty(d.party);
         db.payments.push({ id: uid(), date: d.date, party: d.party, amount: round2(num(d.amount)), mode: d.mode, remark: d.remark });
       }, function (d) { return 'Payment of ' + inr(num(d.amount)) + ' received from ' + d.party; });
   }
   function partyDialog(id) {
     var p = db.parties.find(function (x) { return x.id === id; }) || { name: '', phone: '', address: '', opening: 0 };
+    var asked = '';
     openDialog(id ? 'Edit Customer' : 'Add Customer',
       field('Name', input('name', p.name), 'full') + field('Phone', input('phone', p.phone, 'inputmode="tel"')) + field('Opening Balance (₹)', input('opening', p.opening, 'inputmode="decimal"')) + field('Address', input('address', p.address), 'full'),
       function (d) {
-        var name = d.name.toUpperCase();
+        var name = cleanName(d.name);
         if (!name) return 'MISSING: Name';
         if (id && !(p = db.parties.find(function (x) { return x.id === id; }))) return 'This record was deleted in another window';
-        if (db.parties.some(function (x) { return x.name === name && x.id !== id; })) return 'A customer with this name already exists';
+        if (db.parties.some(function (x) { return cleanName(x.name) === name && x.id !== id; })) return 'A customer with this name already exists' + (id ? '. To join the two, use Merge Duplicates' : '');
+        var like = id || asked === name ? [] : similarParties(name);
+        if (like.length) { asked = name; return 'CHECK: this looks like ' + like.join(' or ') + ', which already exists. If it is a different customer, press Save again.'; }
         if (id) {
           if (p.name !== name) {
             db.entries.forEach(function (e) { if (e.party === p.name) e.party = name; });
@@ -826,6 +887,37 @@
           Object.assign(p, { name: name, phone: d.phone, address: d.address, opening: num(d.opening) });
         } else db.parties.push({ id: uid(), name: name, phone: d.phone, address: d.address, opening: num(d.opening) });
       });
+  }
+  // Joins two ledgers: every entry and payment of one customer moves to the other.
+  function mergeDialog(from) {
+    var asked = '', names = partyNames(), like = from ? similarParties(from) : [], opts = function (first) { return [['', first]].concat(names); };
+    openDialog('Merge Duplicate Customers',
+      field('Wrong name (will be removed)', select('from', opts('Choose…'), from || ''), 'full') + field('Correct name (will stay)', select('into', opts('Choose…'), like[0] || ''), 'full') +
+      '<div class="full small" data-preview></div><div class="full"><button class="usc-btn" type="button" data-action="backup">' + icon('download') + 'Download Backup first</button></div>',
+      function (d) {
+        var a = db.parties.find(function (x) { return x.name === d.from; }), b = db.parties.find(function (x) { return x.name === d.into; });
+        if (!a || !b) return 'MISSING: choose both names';
+        if (a === b) return 'Choose two different customers';
+        if (asked !== d.from + '|' + d.into) { asked = d.from + '|' + d.into; return 'This cannot be undone. Press Merge again to remove ' + a.name + '.'; }
+        db.entries.forEach(function (e) { if (e.party === a.name) e.party = b.name; });
+        db.payments.forEach(function (x) { if (x.party === a.name) x.party = b.name; });
+        b.opening = round2(num(b.opening) + num(a.opening)); b.phone = b.phone || a.phone; b.address = b.address || a.address;
+        db.parties = db.parties.filter(function (x) { return x !== a; });
+      }, function (d) {
+        if (state.draft && state.draft.party === d.from) state.draft.party = d.into;
+        if (route().page === 'party') location.hash = '#party/' + encodeURIComponent(d.into);
+        return d.from + ' merged into ' + d.into;
+      });
+    var form = dlg.querySelector('form');
+    form.querySelector('button[type=submit]').textContent = 'Merge';
+    var preview = function () {
+      var f = form.elements.from.value, t = form.elements.into.value, line = function (n, l) { return '<div>' + esc(n) + ': ' + l.trips + ' trips, balance <b>' + inr(l.balance) + '</b></div>'; };
+      dlg.querySelector('[data-err]').textContent = ''; asked = '';
+      if (!f || !t || f === t) { dlg.querySelector('[data-preview]').innerHTML = ''; return; }
+      var a = partyLedger(f), b = partyLedger(t);
+      dlg.querySelector('[data-preview]').innerHTML = line(f, a) + line(t, b) + '<div style="margin-top:4px">After merge → ' + esc(t) + ': ' + (a.trips + b.trips) + ' trips, balance <b>' + inr(a.balance + b.balance) + '</b></div>';
+    };
+    form.addEventListener('change', preview); preview();
   }
   function driverDialog(id) {
     var p = db.drivers.find(function (x) { return x.id === id; }) || { name: '', phone: '', vehicle: '', transporter: '' };
@@ -992,7 +1084,7 @@
           var time = excelTime(g('time')) || '12:00', mat = String(g('material')).trim().toUpperCase();
           var mode = normMode(g('paymentmode', 'paymenttype', 'mode')), rate = num(g('rate', 'rateperton', 'ratepermt')) || rateOf(mat);
           var sh = String(g('shift')).toUpperCase();
-          added.push({ date: excelDate(g('date')) || today(), time: time, shift: /NIGHT/.test(sh) ? 'NIGHT' : /DAY/.test(sh) ? 'DAY' : shiftOf(time), token: String(g('tokenno', 'token')), vehicle: veh, place: String(g('place', 'destination') || 'LOCAL').toUpperCase(), party: String(g('party', 'partycustomer', 'customer', 'partyname') || 'CASH SALE').trim().toUpperCase(), material: mat, weight: weight, royalty: round2(num(g('royaltyton', 'royalty')) || weight), mode: mode, rate: rate, dala: num(g('dala')), amount: round2(num(g('amount')) || weight * rate), driver: String(g('driver', 'drivername')), remarks: String(g('remarks', 'remark')) });
+          added.push({ date: excelDate(g('date')) || today(), time: time, shift: /NIGHT/.test(sh) ? 'NIGHT' : /DAY/.test(sh) ? 'DAY' : shiftOf(time), token: String(g('tokenno', 'token')), vehicle: veh, place: String(g('place', 'destination') || 'LOCAL').toUpperCase(), party: resolveParty(g('party', 'partycustomer', 'customer', 'partyname') || 'CASH SALE'), material: mat, weight: weight, royalty: round2(num(g('royaltyton', 'royalty')) || weight), mode: mode, rate: rate, dala: num(g('dala')), amount: round2(num(g('amount')) || weight * rate), driver: String(g('driver', 'drivername')), remarks: String(g('remarks', 'remark')) });
         });
       });
     }
@@ -1003,7 +1095,7 @@
     fresh.forEach(function (e) {
       e.id = uid(); e.createdAt = new Date().toISOString(); db.entries.push(e);
       if (e.material && !db.materials.some(function (m) { return m.name === e.material; })) db.materials.push({ name: e.material, rate: 0, opening: 0 });
-      if (!db.parties.some(function (p) { return p.name === e.party; })) db.parties.push({ id: uid(), name: e.party, phone: '', address: '', opening: 0 });
+      addParty(e.party);
       var t = parseInt(e.token, 10); if (isFinite(t) && t >= db.nextToken) db.nextToken = t + 1;
     });
     if (!save()) { render(); toast('Import ' + NOT_SAVED, 6000); return; }
@@ -1069,6 +1161,7 @@
   function changed(el) { return !!el && el.value !== el.defaultValue; }
   window.addEventListener('storage', function (ev) {
     if (ev.key !== STORE_KEY || !sync()) return;
+    var ef = document.getElementById('entry-form'); if (ef) refreshToken(ef);
     // do not redraw under someone who is typing; their save picks the new data up
     if (!dlg.open && ['entry', 'prices', 'settings'].indexOf(route().page) < 0) render();
   });
@@ -1096,6 +1189,11 @@
       case 'add-expense': expenseDialog(); break;
       case 'receive': receiveDialog(t.getAttribute('data-party')); break;
       case 'edit-party': partyDialog(id); break;
+      case 'merge-party': mergeDialog(t.getAttribute('data-party')); break;
+      case 'use-party':
+        var pf = t.closest('form'); pf.elements.party.value = t.getAttribute('data-name');
+        if (pf.id === 'entry-form') { clearWarning(pf); updateEntryHints(); saveEntry(pf); } else pf.querySelector('button[type=submit]').click();
+        break;
       case 'edit-driver': driverDialog(id); break;
       case 'day-prev': state.salesDate = addDays(state.salesDate, -1); render(); break;
       case 'day-next': state.salesDate = addDays(state.salesDate, 1); render(); break;
@@ -1131,6 +1229,7 @@
   function touched(el) {
     if (el.name === 'date' || el.name === 'time') state.draft.timeSet = true;
     if (el.name === 'rate') state.draft.rateSet = true;
+    if (el.name === 'token') state.draft.tokenSet = true;
     clearWarning(el.form);
   }
   document.addEventListener('input', function (ev) {
