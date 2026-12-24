@@ -303,7 +303,7 @@
     return '<section class="usc-card"><div class="usc-card-head"><h2 class="usc-card-title">' + title + '</h2>' + (tools ? '<div class="toolbar">' + tools + '</div>' : '') + '</div>' + body + '</section>';
   }
   function field(label, inner, cls) { return '<label class="usc-field ' + (cls || '') + '"><span class="usc-label">' + label + '</span>' + inner + '</label>'; }
-  function input(name, value, attrs) { return '<input class="usc-input" name="' + name + '" value="' + esc(value) + '" ' + (attrs || '') + '>'; }
+  function input(name, value, attrs) { return '<input ' + (/class=/.test(attrs) ? '' : 'class="usc-input" ') + 'name="' + name + '" value="' + esc(value) + '" ' + (attrs || '') + '>'; }
   function select(name, options, value, attrs) {
     return '<select class="usc-input" name="' + name + '" ' + (attrs || '') + '>' + options.map(function (o) {
       var v = typeof o === 'string' ? o : o[0], l = typeof o === 'string' ? o : o[1];
@@ -448,26 +448,30 @@
     var form =
       '<form id="entry-form" class="usc-card-body" novalidate>' +
         '<div class="form-grid">' +
-          field('Date', input('date', e.date, 'type="date" required') + '<span class="usc-hint" id="reg-hint">' + (reg !== e.date ? 'Goes in the register of ' + fmtDate(reg) + ' (night shift)' : '') + '</span>') +
-          field('Time', input('time', e.time, 'type="time" required')) +
-          field('Shift', select('shift', [['AUTO', 'Auto — ' + (autoShift === 'DAY' ? 'Day Shift' : 'Night Shift')], ['DAY', 'Day Shift'], ['NIGHT', 'Night Shift']], e.shift || 'AUTO'), '') +
-          field('Token No.', input('token', e.token, 'inputmode="numeric" class="usc-input usc-plate"')) +
-          field('Vehicle Number *', input('vehicle', e.vehicle, 'class="usc-input usc-plate" list="dl-vehicles" autocomplete="off" required placeholder="UK07CA1234"'), 'req') +
-          field('Place / Destination', select('place', withCurrent(U.PLACES, e.place), e.place)) +
-          field('Party / Customer *', input('party', e.party, 'list="dl-parties" autocomplete="off" required'), 'req') +
+          field('Vehicle Number *', input('vehicle', e.vehicle, 'class="usc-input usc-plate" list="dl-vehicles" autocomplete="off" required placeholder="UK07CA1234"'), 'req full-phone') +
+          field('Party / Customer *', input('party', e.party, 'list="dl-parties" autocomplete="off" required'), 'req full-phone') +
           field('Material *', select('material', withCurrent(materialNames(), e.material), e.material), 'req') +
           field('Quantity / Weight (TON) *', input('weight', e.weight, 'inputmode="decimal" required'), 'req') +
-          field('Royalty (TON)', input('royalty', e.royalty, 'inputmode="decimal" placeholder="Same as weight"')) +
+          field('Payment Type *', select('mode', withCurrent(U.PAYMENT_MODES, e.mode).map(function (m) { return [m, m === 'Credit' ? 'Credit (Bill)' : m]; }), e.mode), 'req') +
+          field('Amount (₹) *', input('amount', e.amount, 'inputmode="decimal" placeholder="TON × rate"'), 'req') +
+          '<div class="usc-hint full" id="amount-hint"></div>' +
+          '<button class="usc-btn more-btn full" type="button" data-action="more-fields" aria-expanded="' + !!state.moreOpen + '" aria-controls="more-fields"><span><b>More details</b><span id="more-summary"></span></span><i aria-hidden="true">▾</i></button>' +
+          '<div class="more-fields' + (state.moreOpen ? ' open' : '') + '" id="more-fields">' +
           field('Rate (₹ per TON)', input('rate', rate, 'inputmode="decimal"')) +
-          field('Payment Type *', select('mode', withCurrent(U.PAYMENT_MODES, e.mode).map(function (m) { return [m, m === 'Credit' ? 'Credit (Bill Sale)' : m]; }), e.mode), 'req') +
+          field('Date', input('date', e.date, 'type="date" required') + '<span class="usc-hint" id="reg-hint">' + (reg !== e.date ? 'Goes in the register of ' + fmtDate(reg) + ' (night shift)' : '') + '</span>') +
+          field('Time', input('time', e.time, 'type="time" required')) +
+          field('Shift', select('shift', [['AUTO', 'Auto (' + (autoShift === 'DAY' ? 'Day' : 'Night') + ')'], ['DAY', 'Day Shift'], ['NIGHT', 'Night Shift']], e.shift || 'AUTO'), '') +
+          field('Token No.', input('token', e.token, 'inputmode="numeric" class="usc-input usc-plate"')) +
+          field('Place / Destination', select('place', withCurrent(U.PLACES, e.place), e.place)) +
+          field('Royalty (TON)', input('royalty', e.royalty, 'inputmode="decimal" placeholder="Same as weight"')) +
           field('Dala (₹)', input('dala', e.dala, 'inputmode="decimal"')) +
-          field('Amount (₹) *', input('amount', e.amount, 'inputmode="decimal" placeholder="TON × rate"') + '<span class="usc-hint" id="amount-hint"></span>', 'req') +
           field('Driver Name', input('driver', e.driver, 'list="dl-drivers" autocomplete="off"')) +
           field('Remarks', input('remarks', e.remarks)) +
+          '</div>' +
         '</div>' +
-        '<div class="usc-hint" id="entry-status" style="margin-top:12px"></div>' +
+        '<div class="entry-actions"><div class="usc-hint" id="entry-status" role="status"></div>' +
         '<div class="form-actions"><button class="usc-btn usc-btn-primary" type="submit">' + saveLabel() + '</button>' +
-        '<button class="usc-btn" type="button" data-action="reset-entry">' + (state.editId ? 'Cancel' : 'Reset') + '</button></div>' +
+        '<button class="usc-btn" type="button" data-action="reset-entry">' + (state.editId ? 'Cancel' : 'Reset') + '</button></div></div>' +
         datalist('dl-parties', partyNames()) + datalist('dl-drivers', db.drivers.map(function (d) { return d.name; })) +
         datalist('dl-vehicles', unique(db.entries.map(function (x) { return x.vehicle; }).concat(db.drivers.map(function (d) { return d.vehicle; }))).filter(Boolean)) +
       '</form>';
@@ -488,12 +492,20 @@
     var w = num(d.weight), r = num(d.rate);
     return round2(w * r);
   }
+  // Phones show six fields; the rest sit behind "More details", which says in one line what they hold.
+  function openMore() {
+    state.moreOpen = true;
+    document.getElementById('more-fields').classList.add('open');
+    document.querySelector('.more-btn').setAttribute('aria-expanded', 'true');
+  }
   function updateEntryHints() {
     var f = document.getElementById('entry-form'); if (!f) return;
     var d = readEntryForm(f), calc = entryComputed(d), hint = document.getElementById('amount-hint');
-    var autoOpt = f.elements.shift.options[0]; autoOpt.textContent = 'Auto — ' + (shiftOf(d.time) === 'DAY' ? 'Day Shift' : 'Night Shift');
+    var autoOpt = f.elements.shift.options[0]; autoOpt.textContent = 'Auto (' + (shiftOf(d.time) === 'DAY' ? 'Day' : 'Night') + ')';
     var reg = regDateOf(d.date, d.time, d.shift === 'AUTO' ? shiftOf(d.time) : d.shift), rh = document.getElementById('reg-hint');
     if (rh) rh.textContent = reg !== d.date ? 'Goes in the register of ' + fmtDate(reg) + ' (night shift)' : '';
+    var sh = d.shift === 'AUTO' ? shiftOf(d.time) : d.shift;
+    document.getElementById('more-summary').textContent = [d.date ? shortDay(d.date) : 'No date', d.time + (sh === 'DAY' ? ' Day' : ' Night'), 'Token ' + (d.token || '—'), 'Rate ' + (d.rate ? '₹ ' + d.rate : 'not set')].concat(reg !== d.date ? ['Register ' + shortDay(reg)] : []).join(' · ');
     f.elements.amount.placeholder = calc ? calc.toFixed(2) : 'TON × rate';
     hint.textContent = d.amount && calc && Math.abs(num(d.amount) - calc) >= 0.01 ? 'TON × rate = ' + inr(calc) + ' — clear this box to use it' : d.mode === 'Credit' ? 'Bill sale: TON × rate = ' + inr(calc) + (d.amount ? '' : ' (used if left blank)') : (d.amount ? '' : calc ? 'Leave blank to use TON × rate = ' + inr(calc) : 'Type the amount received');
     state.draft = Object.assign(state.draft || {}, d);
@@ -560,12 +572,13 @@
     f.querySelectorAll('.usc-field').forEach(function (x) { x.classList.remove('is-error'); });
     var err = validateEntry(d), status = document.getElementById('entry-status');
     if (err) {
-      var el = f.elements[err.field]; el.closest('.usc-field').classList.add('is-error');
-      status.className = 'usc-hint danger-text'; status.textContent = err.msg; el.focus(); return;
+      var el = f.elements[err.field]; if (el.closest('.more-fields')) openMore(); el.closest('.usc-field').classList.add('is-error');
+      status.className = 'usc-hint danger-text'; status.textContent = err.msg; el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'center' }); return;
     }
     var warn = entryWarnings(d);
     if (warn && state.warned !== warn) {
       state.warned = warn;
+      if (/Date is|Token \d/.test(warn)) openMore();
       status.className = 'usc-hint danger-text'; status.innerHTML = esc('CHECK: ' + warn + ' To save it as written, press Save anyway.') + (hasParty(d.party) ? '' : usePartyButtons(similarParties(d.party)));
       f.querySelector('button[type=submit]').textContent = 'Save anyway'; return;
     }
@@ -1189,6 +1202,9 @@
       case 'add-expense': expenseDialog(); break;
       case 'receive': receiveDialog(t.getAttribute('data-party')); break;
       case 'edit-party': partyDialog(id); break;
+      case 'more-fields':
+        if (state.moreOpen) { state.moreOpen = false; document.getElementById('more-fields').classList.remove('open'); t.setAttribute('aria-expanded', 'false'); } else openMore();
+        break;
       case 'merge-party': mergeDialog(t.getAttribute('data-party')); break;
       case 'use-party':
         var pf = t.closest('form'); pf.elements.party.value = t.getAttribute('data-name');
@@ -1222,7 +1238,7 @@
     if (ev.target.form && ev.target.form.id === 'entry-form') {
       touched(ev.target);
       if (ev.target.name === 'material') { state.draft.rateSet = false; ev.target.form.elements.rate.value = rateOf(ev.target.value) || ''; }
-      if (ev.target.name === 'date') { updateEntryHints(); render(); return; }
+      if (ev.target.name === 'date') { updateEntryHints(); var y = window.scrollY; render(); window.scrollTo(0, y); return; }
       updateEntryHints();
     }
   });

@@ -78,6 +78,11 @@ a.usc-btn { text-decoration: none; }
 .tiles-cta { display: none !important; }
 .v-short { display: none; }
 
+/* Vehicle entry form */
+.more-btn { display: none; }
+.more-fields { display: contents; }
+.entry-actions { margin-top: var(--space-3); }
+
 /* Dialog */
 dialog { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); color: var(--ink); padding: 0; width: min(560px, calc(100vw - 32px)); box-shadow: 0 12px 40px #00000080; }
 dialog::backdrop { background: #0a152299; }
@@ -129,6 +134,25 @@ dialog form { padding: var(--space-4); }
   .usc-stat-icon { width: 36px; height: 36px; }
   .usc-stat-value { font-size: 20px; line-height: 26px; }
   .form-grid { grid-template-columns: 1fr; }
+  #entry-form .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+  #entry-form .usc-input { height: 44px; font-size: 16px; }
+  #entry-form .usc-field { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  #entry-form input[type="date"], #entry-form input[type="time"] { min-width: 0; padding: 0 var(--space-2); font-size: 15px; }
+  .full-phone { grid-column: 1 / -1; }
+  .more-btn { display: flex; justify-content: space-between; height: auto; min-height: 48px; padding: var(--space-2) var(--space-3); text-align: left; white-space: normal; }
+  .more-btn b { display: block; font-size: 14px; }
+  .more-btn b + span { font-size: 13px; line-height: 18px; font-weight: 400; color: var(--ink-muted); }
+  .more-btn i { font-style: normal; }
+  .more-btn[aria-expanded="true"] i { transform: rotate(180deg); }
+  .more-fields { display: none; }
+  .more-fields.open { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+  /* Save stays in view just above the tab bar */
+  .entry-actions { position: sticky; bottom: calc(58px + env(safe-area-inset-bottom)); z-index: 4; margin: var(--space-3) calc(-1 * var(--space-4)) calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4); background: var(--surface-raised); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius-md) var(--radius-md); }
+  .entry-actions .form-actions { margin-top: 0; }
+  .entry-actions .usc-hint:not(:empty) { margin-bottom: var(--space-2); }
+  .entry-actions .usc-btn { height: 48px; }
+  .entry-actions .usc-btn-primary { flex: 2; }
+  .toast { top: 76px; bottom: auto; width: max-content; max-width: calc(100vw - 32px); }
   .tiles { display: grid; }
   .tiles-cta { display: inline-flex !important; height: 48px; }
   .v-full { display: none; }
@@ -142,6 +166,10 @@ dialog form { padding: var(--space-4); }
   .hero .hero-text span { font-size: 20px; line-height: 22px; }
   .challan { padding: 16px; }
   .challan dl { grid-template-columns: 110px 1fr; }
+}
+
+@media (max-width: 350px) {
+  .more-fields.open { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media print {
