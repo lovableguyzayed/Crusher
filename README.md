@@ -30,7 +30,7 @@ It works on a phone at the weighbridge and on a laptop in the office. There is n
 
 ## Your data
 
-All records are saved in the browser you use (`localStorage`). Nothing is uploaded. Each phone or laptop keeps its own copy, so use **Settings → Download Backup** regularly and **Restore Backup** to move data between devices.
+All records are saved in the browser you use (IndexedDB database `usc-register`, see `js/store.js`). Nothing is uploaded. Every save also logs what the record was before, when it changed and under which signed-in name. A register from an earlier version (`localStorage`, key `usc-data-v1`) is copied over and checked the first time the app opens; the old copy is left in place. Each phone or laptop keeps its own copy, so use **Settings → Download Backup** regularly and **Restore Backup** to move data between devices.
 
 ## Files
 
@@ -40,6 +40,7 @@ css/tokens.css          design tokens (dark navy + orange; light theme for print
 css/components.css      design-system components (usc-* classes)
 css/app.css             layout, phone/laptop responsive rules, print/challan styles
 js/usc.js               shared helpers: ₹ formatting, shift detection, master lists
+js/store.js             storage: one record per item, a log of every change, all-or-nothing saves
 js/app.js               the app (views, ledger maths, Excel import/export, challan)
 js/vendor/xlsx.full.min.js  SheetJS 0.18.5 (Apache-2.0), bundled so Excel works offline
 ```

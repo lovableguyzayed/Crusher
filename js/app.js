@@ -1,15 +1,16 @@
 /* Uttaranchal Stone Crusher — sale, stock & collection register.
-   Plain JavaScript, no build step. All data lives in this browser (localStorage);
+   Plain JavaScript, no build step. All data lives in this browser (IndexedDB, see store.js);
    use Settings → Backup to move it between devices. */
 (function () {
   'use strict';
 
-  var STORE_KEY = 'usc-data-v1';
+  var STORE_KEY = 'usc-data-v1';    // where the register was kept before store.js; left in place as a safety copy
+  var PING_KEY = 'usc-ping';        // tells other windows that something changed
+  var DEVICE_KEY = 'usc-device';
   var THEME_KEY = 'usc-theme';
   var DRAFT_KEY = 'usc-draft-v1';   // the unfinished new entry, apart from the register itself
   var BACKUP_KEY = 'usc-backup-v1'; // when the last backup was taken
-  var STORAGE_LIMIT = 5 * 1024 * 1024; // characters a browser normally allows one site
-  var U = window.USC;
+  var U = window.USC, S = window.USCStore;
 
   // ---------- data ----------
   function defaults() {
@@ -34,12 +35,13 @@
     };
   }
 
-  var stored = null;       // exact text this window last read from or wrote to storage
-  var snapshot = '';       // last good copy, used to undo a change that could not be saved
   var damaged = null;      // unreadable saved text; while set, nothing is written over it
   var damagedKept = false; // the unreadable text has been downloaded
   var saveFailed = false;
-  var db = load();
+  var loaded = false;      // the register has been read; nothing can be saved before that
+  var openError = '';      // why the register could not be opened
+  var noStore = false;     // the person chose to look around without saving
+  var db = defaults();
 
   // Turns saved text into data; throws if it is not a complete register.
   function parseData(raw) {
@@ -52,40 +54,149 @@
     d.settings = Object.assign(base.settings, d.settings);
     return d;
   }
-  function load() {
-    var raw = null, d;
-    try { raw = localStorage.getItem(STORE_KEY); } catch (e) { /* storage blocked: the first save reports it */ }
-    if (raw !== null) {
-      try { d = parseData(raw); stored = raw; } catch (e) { damaged = raw; }
-    }
-    d = d || defaults();
-    snapshot = JSON.stringify(d);
+
+  // ---------- records ----------
+  // In memory db holds plain lists. In storage every item is its own record, so two windows (and later
+  // two phones) can change different items without overwriting each other. Entries and payments are stored
+  // with the party's permanent id; in memory they carry its name, so renaming a party is one small change.
+  var LISTS = ['materials', 'parties', 'drivers', 'entries', 'production', 'payments', 'expenses'];
+  var base = {};       // record key → text as stored
+  var order = {};      // record key → position
+  var nextOrder = 1;
+  var pending = {};    // record key → writes not yet confirmed
+  var lastSeq = 0;     // last change this window knows about
+  var device = '';
+
+  function keyOf(list, x) { return list + '/' + (list === 'materials' ? x.name : x.id); }
+  function hasPartyName(list) { return list === 'entries' || list === 'payments'; }
+  // Calls each(key, text) for everything in d.
+  function eachRecord(d, each) {
+    var ids = {}; d.parties.forEach(function (p) { if (!(p.name in ids)) ids[p.name] = p.id; });
+    each('settings/main', JSON.stringify(d.settings));
+    each('counter/nextToken', JSON.stringify(d.nextToken));
+    LISTS.forEach(function (list) {
+      d[list].forEach(function (x) {
+        if (!hasPartyName(list) || ids[x.party] === undefined) { each(keyOf(list, x), JSON.stringify(x)); return; }
+        // written with the id in place of the name; swapped on the item itself because copying every item is slow
+        var name = x.party; x.party = undefined; x.partyId = ids[name];
+        var text = JSON.stringify(x);
+        x.party = name; x.partyId = undefined;
+        each(keyOf(list, x), text);
+      });
+    });
+  }
+  function toRecords(d) { var out = []; eachRecord(d, function (k, v) { out.push({ k: k, n: out.length + 1, v: v }); }); return out; }
+  // Old registers and backups: gives every item its own id and every party name a party.
+  function normalise(d) {
+    var names = {}, have = {};
+    d.materials = d.materials.filter(function (m) { if (names[m.name]) return false; names[m.name] = 1; return true; });
+    LISTS.forEach(function (list) {
+      if (list === 'materials') return;
+      var seen = {};
+      d[list].forEach(function (x) { if (!x.id || seen[x.id]) x.id = uid(); seen[x.id] = 1; });
+    });
+    d.parties.forEach(function (p) { have[p.name] = 1; });
+    d.entries.concat(d.payments).forEach(function (x) { if (x.party && !have[x.party]) { have[x.party] = 1; d.parties.push({ id: uid(), name: x.party, phone: '', address: '', opening: 0 }); } });
     return d;
   }
-  // Picks up changes made in another window or tab. Call before changing db.
-  function sync() {
-    if (damaged !== null) return false;
-    var raw;
-    try { raw = localStorage.getItem(STORE_KEY); } catch (e) { return false; }
-    if (raw === null || raw === stored) return false; // storage emptied: keep our copy, the next save restores it
-    try { db = parseData(raw); } catch (e) { return false; }
-    stored = snapshot = raw;
-    return true;
+  // Puts records into db: [{ k, v }], v null = deleted. Used for loading, for other windows' changes and for undoing a failed save.
+  function applyRecords(list) {
+    var by = {}, renamed = {}, anyRename = false, names = null;
+    list.forEach(function (r) { var i = r.k.indexOf('/'), c = r.k.slice(0, i); (by[c] = by[c] || []).push({ k: r.k, id: r.k.slice(i + 1), v: r.v, n: r.n }); });
+    if (by.settings) { db.settings = Object.assign(defaults().settings, JSON.parse(by.settings[0].v)); base['settings/main'] = by.settings[0].v; }
+    if (by.counter) { db.nextToken = JSON.parse(by.counter[0].v); base['counter/nextToken'] = by.counter[0].v; }
+    LISTS.forEach(function (c) {
+      if (!by[c]) return;
+      if (hasPartyName(c) && !names) { names = {}; db.parties.forEach(function (p) { names[p.id] = p.name; }); }
+      var at = {}, gone = {}, added = false;
+      db[c].forEach(function (x, i) { at[keyOf(c, x)] = i; });
+      by[c].forEach(function (r) {
+        if (r.v === null) { gone[r.k] = 1; delete base[r.k]; return; }
+        var x = JSON.parse(r.v);
+        if (x.partyId !== undefined && names && names[x.partyId] !== undefined) { x.party = names[x.partyId]; x.partyId = undefined; }
+        base[r.k] = r.v; if (r.n) order[r.k] = r.n; if (order[r.k] >= nextOrder) nextOrder = order[r.k] + 1;
+        if (at[r.k] === undefined) { at[r.k] = db[c].length; db[c].push(x); added = true; return; }
+        var old = db[c][at[r.k]];
+        if (c === 'parties' && old.name !== x.name) { renamed[old.name] = x.name; anyRename = true; }
+        db[c][at[r.k]] = x;
+      });
+      if (Object.keys(gone).length) db[c] = db[c].filter(function (x) { return !gone[keyOf(c, x)]; });
+      if (added) db[c].sort(function (a, b) { return order[keyOf(c, a)] - order[keyOf(c, b)]; });
+      if (c === 'parties' && anyRename) db.entries.concat(db.payments).forEach(function (x) { if (Object.prototype.hasOwnProperty.call(renamed, x.party)) x.party = renamed[x.party]; });
+    });
   }
-  // Returns true only when the data is really stored; otherwise the change is undone.
+  function adopt(r) {
+    var d = defaults(); LISTS.forEach(function (c) { d[c] = []; });
+    db = d; base = {}; order = {}; nextOrder = 1; pending = {};
+    applyRecords(r.recs); lastSeq = r.seq;
+  }
+  function totals(d) { return [LISTS.map(function (c) { return d[c].length; }).join('/'), round2(sum(d.entries, function (e) { return e.amount; })), round2(sum(d.entries, function (e) { return e.weight; })), round2(sum(d.payments, function (p) { return p.amount; })), d.nextToken].join(' '); }
+
+  // Opens the register; the first time, copies it from the old place and checks the copy.
+  function openRegister() {
+    var old = null;
+    return Promise.resolve().then(S.open).then(S.loadAll).then(function (r) {
+      if (r.ready) return r;
+      var raw = null;
+      try { raw = localStorage.getItem(STORE_KEY); } catch (e) { /* blocked: start empty */ }
+      if (raw === null) old = defaults();
+      else { try { old = normalise(parseData(raw)); } catch (e) { damaged = raw; return null; } }
+      return S.install(toRecords(old)).then(function (x) { if (!x.installed) old = null; return S.loadAll(); });
+    }).then(function (r) {
+      if (!r) return;
+      try { adopt(r); } catch (e) { damaged = JSON.stringify(r.recs); return; }
+      if (old && totals(old) !== totals(db)) throw new Error('The copied register does not match the old one');
+      loaded = true;
+    });
+  }
+
+  // Picks up changes made in another window. Always finish this before changing db. Resolves true if something changed.
+  function sync() {
+    if (!loaded || noStore) return Promise.resolve(false);
+    return S.changesSince(lastSeq).then(function (r) {
+      if (r.seq <= lastSeq) return false;
+      if (r.reset) return S.loadAll().then(function (all) { adopt(all); return true; });
+      lastSeq = r.seq;
+      var news = r.recs.filter(function (x) { return !pending[x.k] && (x.v === null ? base[x.k] !== undefined : base[x.k] !== x.v); });
+      applyRecords(news);
+      return news.length > 0;
+    }).catch(function () { return false; });
+  }
+  function tellOthers() { try { localStorage.setItem(PING_KEY, Date.now() + '-' + Math.random()); } catch (e) { /* they also look when they come to the front */ } }
+  function info() { return { who: db.settings.user, dev: device }; }
+
+  // Stores what changed in db. Resolves true only when it is really stored; otherwise the change is undone.
   function save() {
-    if (damaged !== null) return false;
-    var raw = JSON.stringify(db);
-    try {
-      localStorage.setItem(STORE_KEY, raw);
-      if (localStorage.getItem(STORE_KEY) !== raw) throw new Error('not stored');
-    } catch (e) {
-      db = parseData(snapshot); saveFailed = true;
+    if (!loaded) return Promise.resolve(false);
+    var changes = [], seen = {};
+    eachRecord(db, function (k, v) { seen[k] = 1; if (base[k] !== v) changes.push({ k: k, v: v, b: base[k] }); });
+    Object.keys(base).forEach(function (k) { if (!seen[k]) changes.push({ k: k, v: null, b: base[k] }); });
+    if (!changes.length) return Promise.resolve(true);
+    changes.forEach(function (c) {
+      if (c.v === null) delete base[c.k]; else { base[c.k] = c.v; c.n = order[c.k] = order[c.k] || nextOrder++; }
+      pending[c.k] = (pending[c.k] || 0) + 1;
+    });
+    var release = function () { changes.forEach(function (c) { if (!--pending[c.k]) delete pending[c.k]; }); };
+    return (noStore ? Promise.reject() : S.write(changes, info())).then(function (r) {
+      release(); saveFailed = false;
+      if (r.seq === lastSeq + 1) lastSeq = r.seq; else sync();
+      tellOthers(); measureStorage();
+      return true;
+    }, function () {
+      release();
+      applyRecords(changes.filter(function (c) { return (c.v === null ? undefined : c.v) === base[c.k]; }).map(function (c) { return { k: c.k, v: c.b === undefined ? null : c.b }; }));
+      saveFailed = true;
       toast(NOT_SAVED, 6000); // also replaces an earlier "saved" message still on screen
       return false;
-    }
-    stored = snapshot = raw; saveFailed = false;
-    return true;
+    });
+  }
+  // Replaces the whole register and its change history (delete all, or starting again after damage).
+  function replaceAll(d) {
+    var recs = toRecords(normalise(d));
+    return S.replace(recs, info()).then(function (r) {
+      adopt({ recs: recs, seq: r.seq }); damaged = null; loaded = true; saveFailed = false;
+      tellOthers(); return true;
+    }, function () { saveFailed = true; toast(NOT_SAVED, 6000); return false; });
   }
   var NOT_SAVED = 'NOT SAVED — storage on this device is full or blocked';
   function downloadText(text, name) {
@@ -255,6 +366,13 @@
       (damagedKept ? '<p class="small muted">No backup? You can start with an empty register. The damaged data will be removed from this device.</p><button class="usc-btn" data-action="start-empty" style="color:var(--danger)">Start with an empty register</button>' : '') +
       '</div></main>';
   }
+  function viewOpenError() {
+    return '<main class="recovery usc-card"><div class="usc-band">The register could not be opened</div><div class="usc-card-body">' +
+      '<p><b>Nothing has been deleted.</b> This browser did not let the app read its saved data.</p>' +
+      '<p>1. Close other tabs of this app and press Try again.<br>2. If it still fails, free some space on the phone and restart it.<br>3. Do not use a private / incognito window.</p>' +
+      '<p class="small muted">' + esc(openError) + '</p>' +
+      '<div class="form-actions"><button class="usc-btn usc-btn-primary" data-action="retry-open">Try again</button><button class="usc-btn" data-action="no-store">Look around without saving</button></div></div></main>';
+  }
   function readSmall(key) { try { return JSON.parse(localStorage.getItem(key)) || null; } catch (e) { return null; } }
   function writeSmall(key, v) { try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* only a convenience copy */ } }
 
@@ -271,18 +389,24 @@
     if (!b.at) return 'No backup taken on this device yet.';
     return 'Last backup: ' + fmtDate(isoDate(b.at)) + ', ' + pad(b.at.getHours()) + ':' + pad(b.at.getMinutes()) + (b.fresh ? ' · ' + b.fresh + (b.fresh === 1 ? ' new entry' : ' new entries') + ' since then' : b.changed ? ' · changes since then' : ' · nothing new since then');
   }
-  function storageUsed() {
-    var n = 0;
-    try { for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); n += k.length + localStorage.getItem(k).length; } } catch (e) { return 0; }
-    return n / STORAGE_LIMIT;
+  var room = null; // { used, limit } in bytes, as the browser reports it
+  function measureStorage() {
+    if (!navigator.storage || !navigator.storage.estimate) return Promise.resolve();
+    return navigator.storage.estimate().then(function (e) {
+      room = e.quota ? { used: e.usage || 0, limit: e.quota } : null;
+      var el = document.getElementById('storage-line'); if (el) el.textContent = storageLine();
+    }).catch(function () { /* only information */ });
   }
-  function entriesLeft(used) {
-    var each = db.entries.length ? JSON.stringify(db.entries.slice(-100)).length / Math.min(100, db.entries.length) : 330;
-    return Math.max(0, Math.floor((1 - used) * STORAGE_LIMIT / each / 100) * 100);
+  function dropOldCopy() { try { localStorage.removeItem(STORE_KEY); } catch (e) { /* ignore */ } }
+  function hasOldCopy() { try { return localStorage.getItem(STORE_KEY) !== null; } catch (e) { return false; } }
+  function storageLine() {
+    if (!room) return '';
+    var mb = function (n) { return n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : (n / 1e6).toFixed(1) + ' MB'; };
+    return 'Storage used: ' + mb(room.used) + ' of ' + mb(room.limit);
   }
   function reminders() {
-    var out = '', b = backupState(), used = storageUsed(), btn = '<button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup</button>';
-    if (used >= 0.8) out += '<div class="save-banner no-print" role="alert"><div><b>Storage is ' + Math.min(100, Math.floor(used * 100)) + '% full.</b> About ' + entriesLeft(used) + ' more entries will fit on this device. Take a backup now.</div>' + btn + '</div>';
+    var out = '', b = backupState(), used = room ? room.used / room.limit : 0, btn = '<button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup</button>';
+    if (used >= 0.8) out += '<div class="save-banner no-print" role="alert"><div><b>Storage is ' + Math.min(100, Math.floor(used * 100)) + '% full.</b> Take a backup now and free some space on this device.</div>' + btn + '</div>';
     else if (b.changed && !b.later && (b.at ? b.days >= 1 : b.fresh >= 10)) {
       out += '<div class="save-banner ' + (b.at && b.days < 3 ? 'is-note ' : '') + 'no-print"><div><b>' + (b.at ? 'Last backup was ' + b.days + (b.days === 1 ? ' day' : ' days') + ' ago.' : 'No backup yet.') + '</b> ' + (b.fresh ? b.fresh + (b.fresh === 1 ? ' entry is' : ' entries are') + ' only on this device.' : 'Newer changes are only on this device.') + '</div>' + btn + '<button class="usc-btn" data-action="backup-later">Later</button></div>';
     }
@@ -305,11 +429,14 @@
   }
 
   function saveBanner() {
+    if (noStore) return '<div class="save-banner no-print" role="alert"><div><b>Nothing is being saved.</b> This browser is not letting the app store data. Do not enter real work here.</div></div>';
     return saveFailed ? '<div class="save-banner no-print" role="alert"><div><b>' + NOT_SAVED + '.</b> Your last change was not kept. Download a backup now.</div><button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup</button></div>' : '';
   }
 
   function render() {
     if (damaged !== null) { document.getElementById('app').innerHTML = viewDamaged(); return; }
+    if (openError) { document.getElementById('app').innerHTML = viewOpenError(); return; }
+    if (!loaded) { document.getElementById('app').innerHTML = '<main class="recovery empty">Opening the register…</main>'; return; }
     var r = route();
     var views = { dashboard: viewDashboard, entry: viewEntry, sales: viewSales, stock: viewStock, parties: viewParties, party: viewParty, drivers: viewDrivers, payments: viewPayments, expenses: viewExpenses, reports: viewReports, prices: viewPrices, settings: viewSettings, challan: viewChallan };
     var active = r.page === 'party' ? 'parties' : r.page === 'challan' ? 'sales' : r.page;
@@ -619,10 +746,16 @@
     if (state.draft.tokenSet || String(state.draft.token) === String(db.nextToken)) return;
     f.elements.token.value = state.draft.token = db.nextToken;
   }
+  var saving = false; // stops a second tap from saving twice
   function saveEntry(f) {
+    if (saving) return;
+    saving = true;
+    var done = function () { saving = false; };
+    sync().then(function () { if (document.contains(f)) return saveEntryNow(f); }).then(done, function (e) { done(); throw e; });
+  }
+  function saveEntryNow(f) {
     document.getElementById('toast').classList.remove('show'); // an earlier "saved" must not sit beside a new CHECK
     refreshClock(f);
-    sync();
     refreshToken(f);
     var d = readEntryForm(f);
     f.querySelectorAll('.usc-field').forEach(function (x) { x.classList.remove('is-error'); });
@@ -655,8 +788,13 @@
       db.entries.push(rec);
       var t = parseInt(rec.token, 10); if (isFinite(t) && t >= db.nextToken) db.nextToken = t + 1;
     }
-    if (!save()) { status.className = 'usc-hint danger-text'; status.textContent = NOT_SAVED + '. The form is still filled; download a backup from Settings.'; return; }
     var wasEdit = !!state.editId;
+    return save().then(function (ok) {
+      if (!ok) { status.className = 'usc-hint danger-text'; status.textContent = NOT_SAVED + '. The form is still filled; download a backup from Settings.'; return; }
+      entrySaved(rec, wasEdit, newParty);
+    });
+  }
+  function entrySaved(rec, wasEdit, newParty) {
     if (wasEdit) endEdit(); else { dropDraft(state.draft); state.draft = null; state.restored = ''; }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () { /* optional */ }); // ask the browser not to clear our data when space is low
     toast((wasEdit ? 'Entry updated — ' : 'Entry saved — ') + rec.vehicle + ', ' + ton(rec.weight) + ' TON, ' + inr(rec.amount) + (newParty ? '. New customer added: ' + rec.party : ''), newParty ? 5000 : 0);
@@ -862,8 +1000,9 @@
         '<button class="usc-btn" data-action="export-all">' + icon('excel') + 'Export Current Data</button>' +
         '<hr style="border:0;border-top:1px solid var(--line);width:100%">' +
         '<p class="small muted" style="margin:0">Data is stored in this browser only. Download a backup to move it to another phone or laptop.</p>' +
-        '<p class="small" style="margin:0"><b id="backup-line">' + backupLine() + '</b><br><span class="muted">Storage used: ' + (storageUsed() * 100).toFixed(1) + '% · room for about ' + entriesLeft(storageUsed()).toLocaleString('en-IN') + ' more entries</span></p>' +
+        '<p class="small" style="margin:0"><b id="backup-line">' + backupLine() + '</b><br><span class="muted" id="storage-line">' + storageLine() + '</span></p>' +
         '<button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup (.json)</button>' +
+        (hasOldCopy() ? '<button class="usc-btn" data-action="old-copy">' + icon('download') + 'Download copy from before the update</button>' : '') +
         '<button class="usc-btn" data-action="restore">' + icon('upload') + 'Restore Backup</button>' +
         '<button class="usc-btn" data-action="demo">Load Demo Data</button>' +
         '<button class="usc-btn" data-action="wipe" style="color:var(--danger)">Delete All Data</button>' +
@@ -908,15 +1047,23 @@
   var dlg = document.getElementById('dialog');
   function openDialog(title, bodyHtml, onSubmit, doneMsg) {
     dlg.innerHTML = '<div class="usc-card-head"><h2 class="usc-card-title">' + title + '</h2><button class="icon-btn" data-close aria-label="Close">✕</button></div><form method="dialog" novalidate><div class="form-grid">' + bodyHtml + '</div><div class="usc-hint danger-text" data-err style="margin-top:8px"></div><div class="form-actions"><button class="usc-btn usc-btn-primary" type="submit">Save</button><button class="usc-btn" type="button" data-close>Cancel</button></div></form>';
-    var form = dlg.querySelector('form');
+    var form = dlg.querySelector('form'), busy = false, show = function (err) { dlg.querySelector('[data-err]').innerHTML = err.html || esc(err); };
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
+      if (busy) return;
+      busy = true;
       var data = {}; Array.prototype.forEach.call(form.elements, function (el) { if (el.name) data[el.name] = el.value.trim(); });
-      sync();
-      var wrong = ['amount', 'qty', 'rate', 'opening'].find(function (k) { return data[k] && !isNumber(k === 'opening' ? data[k].replace(/^-/, '') : data[k]); });
-      var err = (data.date === '' ? 'MISSING: Date' : wrong ? '"' + data[wrong] + '" is not a correct number' : '') || onSubmit(data) || (save() ? '' : NOT_SAVED);
-      if (err) { dlg.querySelector('[data-err]').innerHTML = err.html || esc(err); return; }
-      dlg.close(); render(); if (doneMsg) toast(doneMsg(data));
+      var free = function () { busy = false; };
+      sync().then(function () {
+        if (!dlg.contains(form) || !dlg.open) return;
+        var wrong = ['amount', 'qty', 'rate', 'opening'].find(function (k) { return data[k] && !isNumber(k === 'opening' ? data[k].replace(/^-/, '') : data[k]); });
+        var err = (data.date === '' ? 'MISSING: Date' : wrong ? '"' + data[wrong] + '" is not a correct number' : '') || onSubmit(data);
+        if (err) { show(err); return; }
+        return save().then(function (ok) {
+          if (!ok) { show(NOT_SAVED); return; }
+          dlg.close(); render(); if (doneMsg) toast(doneMsg(data));
+        });
+      }).then(free, function (e) { free(); throw e; });
     });
     dlg.querySelectorAll('[data-close]').forEach(function (b) { b.addEventListener('click', function () { dlg.close(); }); });
     dlg.showModal();
@@ -1112,7 +1259,6 @@
     return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' }).map(function (r) { return lead.concat(r); });
   }
   function importWorkbook(wb) {
-    sync();
     var added = [], year = new Date().getFullYear();
     if (wb.Sheets.COVER) { var yc = wb.Sheets.COVER.D13; if (yc && +yc.v > 2000) year = +yc.v; }
     // Rates from MASTER DATA (I:J)
@@ -1169,11 +1315,13 @@
       addParty(e.party);
       var t = parseInt(e.token, 10); if (isFinite(t) && t >= db.nextToken) db.nextToken = t + 1;
     });
-    if (!save()) { render(); toast('Import ' + NOT_SAVED, 6000); return; }
+    return save().then(function (ok) {
+    if (!ok) { render(); toast('Import ' + NOT_SAVED, 6000); return; }
     var noRate = fresh.filter(function (e) { return isCredit(e) && !e.amount; }).length;
     toast('Imported ' + fresh.length + ' entries' + (added.length - fresh.length ? ' (' + (added.length - fresh.length) + ' duplicates skipped)' : '') + (noRate ? ' — ' + noRate + ' bill sales have no rate yet; set rates in Price List' : ''), 6000);
     if (fresh.length) { state.salesDate = regDate(fresh[fresh.length - 1]); }
     render();
+    });
   }
 
   var fileInput = document.getElementById('file-input'), fileMode = 'import';
@@ -1183,14 +1331,15 @@
     reader.onload = function () {
       try {
         if (fileMode === 'restore') {
-          var d = parseData(reader.result), old = damaged;
+          var d = normalise(parseData(reader.result));
           if (!confirm('Replace all data in this browser with the backup (' + d.entries.length + ' entries)?')) return;
-          db = d; damaged = null;
-          if (save()) { markBackup(); toast('Backup restored'); } else { damaged = old; toast('Backup ' + NOT_SAVED, 6000); }
-          render();
+          var finish = function (ok) { if (ok) { markBackup(); toast('Backup restored'); } else toast('Backup ' + NOT_SAVED, 6000); render(); };
+          if (damaged !== null) replaceAll(d).then(finish);
+          else sync().then(function () { db = d; return save(); }).then(finish);
         } else {
           if (!needXLSX()) return;
-          importWorkbook(XLSX.read(new Uint8Array(reader.result), { type: 'array', cellDates: true }));
+          var wb = XLSX.read(new Uint8Array(reader.result), { type: 'array', cellDates: true });
+          sync().then(function () { return importWorkbook(wb); }).catch(function (err) { toast('Could not read the file: ' + err.message, 6000); });
         }
       } catch (err) { toast('Could not read the file: ' + err.message, 6000); }
       fileInput.value = '';
@@ -1200,7 +1349,6 @@
 
   // ---------- demo data ----------
   function loadDemo() {
-    sync();
     var parties = ['SHARMA CONSTRUCTION', 'MITTAL TRADERS', 'RANA BUILDCON', 'VERMA INFRA', 'SAINI TRADERS', 'ASHU', 'GANESH'];
     var rates = { '40MM': 380, '20MM': 420, '10MM': 450, 'DUST': 300, 'SAND': 520, 'GSB': 260, 'STONE DUST': 280, 'PANGI': 350, '10+20': 430 };
     db.materials.forEach(function (m) { if (!m.rate) m.rate = rates[m.name] || 400; if (!m.opening) m.opening = 800; });
@@ -1223,11 +1371,11 @@
       db.expenses.push({ id: uid(), date: d, category: 'Diesel', amount: Math.round(8000 + rnd() * 6000), mode: 'Cash', note: 'Loader + crusher' });
       if (day % 4 === 1) db.expenses.push({ id: uid(), date: d, category: 'Wages / Labour', amount: 18000, mode: 'Cash', note: 'Weekly wages' });
     }
-    if (save()) toast('Demo data loaded'); render();
+    return save().then(function (ok) { if (ok) toast('Demo data loaded'); render(); });
   }
 
   // ---------- events ----------
-  function removeRow(list, id) { sync(); db[list] = db[list].filter(function (x) { return x.id !== id; }); save(); render(); }
+  function removeRow(list, id) { sync().then(function () { db[list] = db[list].filter(function (x) { return x.id !== id; }); return save(); }).then(render); }
   // Fields the person changed; untouched ones must not write old values over another window's change.
   function changed(el) { return !!el && el.value !== el.defaultValue; }
   window.addEventListener('storage', function (ev) {
@@ -1235,11 +1383,18 @@
       state.restored = ''; state.restoredAsIs = false;
       if (state.editId) state.parked = null; else { state.draft = null; if (route().page === 'entry') render(); }
     }
-    if (ev.key !== STORE_KEY || !sync()) return;
-    var ef = document.getElementById('entry-form'); if (ef) refreshToken(ef);
-    // do not redraw under someone who is typing; their save picks the new data up
-    if (!dlg.open && ['entry', 'prices', 'settings'].indexOf(route().page) < 0) render();
+    if (ev.key === PING_KEY) catchUp();
   });
+  function catchUp() {
+    sync().then(function (news) {
+      if (!news) return;
+      var ef = document.getElementById('entry-form'); if (ef) refreshToken(ef);
+      // do not redraw under someone who is typing; their save picks the new data up
+      if (!dlg.open && ['entry', 'prices', 'settings'].indexOf(route().page) < 0) render();
+    });
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) catchUp(); });
+  window.addEventListener('pageshow', function (ev) { if (ev.persisted) catchUp(); });
   document.addEventListener('click', function (ev) {
     var t = ev.target.closest('[data-action]'); if (!t) return;
     var a = t.getAttribute('data-action'), id = t.getAttribute('data-id');
@@ -1258,7 +1413,7 @@
         var m = db.materials.find(function (x) { return x.name === t.getAttribute('data-name'); });
         if (!m) { render(); break; }
         if (db.entries.some(function (e) { return e.material === m.name; })) { toast(m.name + ' has sales entries and cannot be removed'); break; }
-        if (confirm('Remove ' + m.name + '?')) { sync(); db.materials = db.materials.filter(function (x) { return x.name !== m.name; }); save(); render(); } break;
+        if (confirm('Remove ' + m.name + '?')) sync().then(function () { db.materials = db.materials.filter(function (x) { return x.name !== m.name; }); return save(); }).then(render); break;
       case 'add-material': materialDialog(); break;
       case 'add-production': productionDialog(); break;
       case 'add-expense': expenseDialog(); break;
@@ -1286,16 +1441,24 @@
       case 'import': fileMode = 'import'; fileInput.accept = '.xlsx,.xls,.csv'; fileInput.click(); break;
       case 'restore': fileMode = 'restore'; fileInput.accept = '.json'; fileInput.click(); break;
       case 'backup':
-        sync(); downloadText(JSON.stringify(db, null, 1), 'StoneCrusher_Backup_' + today() + '.json');
+        sync().then(function () {
+        downloadText(JSON.stringify(db, null, 1), 'StoneCrusher_Backup_' + today() + '.json');
         markBackup(); toast('Backup file made. Check it is in Downloads, then send a copy to WhatsApp or Drive.', 6000);
         var bl = document.getElementById('backup-line'); if (bl) bl.textContent = backupLine();
         if (route().page === 'dashboard') render();
+        });
         break;
       case 'backup-later': writeSmall(BACKUP_KEY, Object.assign(readSmall(BACKUP_KEY) || {}, { later: today() })); render(); break;
-      case 'demo': if (db.entries.length && !confirm('Add demo entries on top of your existing data?')) break; loadDemo(); break;
-      case 'wipe': if (confirm('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && confirm('This cannot be undone. Delete everything?')) { db = defaults(); if (save()) { writeSmall(DRAFT_KEY, null); state.draft = state.parked = null; state.restored = ''; toast('All data deleted'); } render(); } break;
+      case 'demo': if (db.entries.length && !confirm('Add demo entries on top of your existing data?')) break; sync().then(loadDemo); break;
+      case 'wipe': if (confirm('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && confirm('This cannot be undone. Delete everything?')) replaceAll(defaults()).then(function (ok) { if (ok) { writeSmall(DRAFT_KEY, null); dropOldCopy(); state.draft = state.parked = null; state.restored = ''; toast('All data deleted'); } render(); }); break;
       case 'save-damaged': downloadText(damaged, 'StoneCrusher_Damaged_' + today() + '.json'); damagedKept = true; render(); break;
-      case 'start-empty': if (confirm('Start with an empty register? The damaged data will be removed from this device.')) { var bad = damaged; damaged = null; db = defaults(); if (!save()) damaged = bad; render(); } break;
+      case 'start-empty': if (confirm('Start with an empty register? The damaged data will be removed from this device.')) replaceAll(defaults()).then(function (ok) { if (ok) dropOldCopy(); render(); }); break;
+      case 'old-copy': downloadText(localStorage.getItem(STORE_KEY), 'StoneCrusher_BeforeUpdate.json'); break;
+      case 'retry-open': location.reload(); break;
+      case 'no-store':
+        var seen = defaults();
+        try { seen = normalise(parseData(localStorage.getItem(STORE_KEY))); } catch (e) { /* nothing readable: show an empty register */ }
+        adopt({ recs: toRecords(seen), seq: 0 }); openError = ''; noStore = loaded = true; render(); break;
     }
   });
   document.addEventListener('change', function (ev) {
@@ -1331,7 +1494,7 @@
       if (wrong) { toast('NOT SAVED — "' + wrong.value + '" is not a correct number', 6000); wrong.focus(); return; }
       var edits = {};
       f.querySelectorAll('[data-name]').forEach(function (b, i) { edits[b.getAttribute('data-name')] = [f.elements['rate-' + i], f.elements['open-' + i]]; });
-      sync();
+      sync().then(function () {
       db.materials.forEach(function (m) {
         var el = edits[m.name] || [];
         if (changed(el[0])) m.rate = num(el[0].value);
@@ -1340,14 +1503,16 @@
       // bill sales saved (or imported) before a rate existed get priced now, like the Excel register's formula
       var priced = 0;
       db.entries.forEach(function (e) { var r = rateOf(e.material); if (isCredit(e) && !e.amount && r) { e.rate = r; e.amount = round2(e.weight * r); priced++; } });
-      if (save()) toast('Prices saved' + (priced ? ' — ' + priced + ' unpriced bill sales updated' : '')); render();
+      return save().then(function (ok) { if (ok) toast('Prices saved' + (priced ? ' — ' + priced + ' unpriced bill sales updated' : '')); render(); });
+      });
     }
     if (f.id === 'settings-form') {
       ev.preventDefault();
-      sync();
+      sync().then(function () {
       ['company', 'tagline', 'address', 'gstin', 'phone', 'user'].forEach(function (k) { if (changed(f.elements[k])) db.settings[k] = f.elements[k].value.trim(); });
       if (changed(f.elements.nextToken)) db.nextToken = Math.max(1, parseInt(f.elements.nextToken.value, 10) || db.nextToken);
-      if (save()) toast('Settings saved'); render();
+      return save().then(function (ok) { if (ok) toast('Settings saved'); render(); });
+      });
     }
   });
 
@@ -1368,9 +1533,10 @@
   }
 
   try { var saved = localStorage.getItem(THEME_KEY); if (saved) document.documentElement.setAttribute('data-theme', saved); } catch (e) { /* ignore */ }
-  restoreDraft();
+  device = (readSmall(DEVICE_KEY) || {}).id || uid(); writeSmall(DEVICE_KEY, { id: device });
   window.addEventListener('hashchange', render);
   render();
+  openRegister().then(measureStorage).catch(function (e) { openError = (e && (e.message || e.name)) || 'Unknown error'; }).then(function () { if (loaded) { restoreDraft(); state.salesDate = currentRegDate(); } render(); });
   // keep the shift badge honest across 7 AM / 7 PM
   setInterval(function () { var f = document.getElementById('entry-form'); if (f && ['date', 'time'].indexOf((document.activeElement || {}).name) < 0) refreshClock(f); }, 20 * 1000);
   setInterval(function () { var b = document.querySelector('.topbar .usc-badge'); if (b && !document.querySelector('dialog[open]') && route().page === 'dashboard') render(); }, 5 * 60 * 1000);
