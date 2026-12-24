@@ -93,6 +93,8 @@
 
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function num(v) { var n = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isFinite(n) ? n : 0; }
+  // True for a plain positive number: 28.5, 11970, 1,00,000. "28,5", "abc" and "-5" are not.
+  function isNumber(v) { return /^(\d+\.?\d*|\.\d+|\d{1,3}(,\d{2,3})*,\d{3}(\.\d*)?)$/.test(String(v).trim()); }
   function round2(n) { return Math.round(n * 100) / 100; }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -193,7 +195,7 @@
   var TITLES = {}; NAV.forEach(function (n) { TITLES[n[0]] = n[1]; });
   TITLES.party = 'Customer Ledger'; TITLES.challan = 'Challan';
 
-  var state = { salesDate: currentRegDate(), salesShift: 'ALL', reportFrom: today(), reportTo: today(), editId: null, draft: null };
+  var state = { salesDate: currentRegDate(), salesShift: 'ALL', reportRange: 'today', reportFrom: '', reportTo: '', editId: null, draft: null, warned: '' };
 
   function route() {
     var h = (location.hash || '#dashboard').slice(1).split('/');
@@ -370,14 +372,34 @@
     return { date: today(), time: t, shift: 'AUTO', token: db.nextToken, vehicle: '', place: 'LOCAL', party: '', material: db.materials[0] ? db.materials[0].name : '', weight: '', royalty: '', mode: 'Cash', rate: '', dala: '', amount: '', driver: '', remarks: '' };
   }
 
+  // Draft flags: timeSet / rateSet are true once the person has typed their own date-time / rate.
+  // Until then the time follows the clock and the rate follows the Price List.
+  function draftFromEntry(x) {
+    var d = Object.assign({}, x, { timeSet: true, rateSet: !!(num(x.rate) || num(x.amount)) });
+    if (x.shift === shiftOf(x.time)) d.shift = 'AUTO';
+    // an amount that is simply TON × rate stays blank, so it is worked out again when TON or rate changes
+    if (Math.abs(num(x.amount) - round2(num(x.weight) * num(x.rate))) < 0.01) d.amount = '';
+    return d;
+  }
+  // Keeps a value that is no longer in the list, so opening an old entry never changes it.
+  function withCurrent(list, v) { return v && list.indexOf(v) < 0 ? list.concat([v]) : list; }
+  function followClock(d) {
+    if (d.timeSet) return false;
+    var dt = today(), t = nowTime(), moved = d.date !== dt || d.time !== t;
+    d.date = dt; d.time = t;
+    return moved;
+  }
+
   function viewEntry(arg) {
+    state.warned = '';
     var e = state.draft;
     if (arg) {
       var found = db.entries.find(function (x) { return x.id === arg; });
-      if (found && state.editId !== arg) { state.editId = arg; e = state.draft = Object.assign({}, found); }
+      if (found && state.editId !== arg) { state.editId = arg; e = state.draft = draftFromEntry(found); }
     } else if (state.editId) { state.editId = null; e = state.draft = null; }
     if (!e) e = state.draft = blankEntry();
-    var rate = e.rate !== '' && e.rate != null ? e.rate : rateOf(e.material);
+    followClock(e);
+    var rate = e.rateSet ? e.rate : rateOf(e.material) || '';
     var autoShift = shiftOf(e.time);
     var reg = regDateOf(e.date, e.time, e.shift === 'AUTO' || !e.shift ? shiftOf(e.time) : e.shift);
     var todays = db.entries.filter(function (x) { return regDate(x) === reg; }).sort(function (a, b) { return byDateTime(b, a); }).slice(0, 8);
@@ -389,20 +411,20 @@
           field('Shift', select('shift', [['AUTO', 'Auto — ' + (autoShift === 'DAY' ? 'Day Shift' : 'Night Shift')], ['DAY', 'Day Shift'], ['NIGHT', 'Night Shift']], e.shift || 'AUTO'), '') +
           field('Token No.', input('token', e.token, 'inputmode="numeric" class="usc-input usc-plate"')) +
           field('Vehicle Number *', input('vehicle', e.vehicle, 'class="usc-input usc-plate" list="dl-vehicles" autocomplete="off" required placeholder="UK07CA1234"'), 'req') +
-          field('Place / Destination', select('place', U.PLACES, e.place)) +
+          field('Place / Destination', select('place', withCurrent(U.PLACES, e.place), e.place)) +
           field('Party / Customer *', input('party', e.party, 'list="dl-parties" autocomplete="off" required'), 'req') +
-          field('Material *', select('material', materialNames(), e.material), 'req') +
+          field('Material *', select('material', withCurrent(materialNames(), e.material), e.material), 'req') +
           field('Quantity / Weight (TON) *', input('weight', e.weight, 'inputmode="decimal" required'), 'req') +
           field('Royalty (TON)', input('royalty', e.royalty, 'inputmode="decimal" placeholder="Same as weight"')) +
           field('Rate (₹ per TON)', input('rate', rate, 'inputmode="decimal"')) +
-          field('Payment Type *', select('mode', U.PAYMENT_MODES.map(function (m) { return [m, m === 'Credit' ? 'Credit (Bill Sale)' : m]; }), e.mode), 'req') +
+          field('Payment Type *', select('mode', withCurrent(U.PAYMENT_MODES, e.mode).map(function (m) { return [m, m === 'Credit' ? 'Credit (Bill Sale)' : m]; }), e.mode), 'req') +
           field('Dala (₹)', input('dala', e.dala, 'inputmode="decimal"')) +
           field('Amount (₹) *', input('amount', e.amount, 'inputmode="decimal" placeholder="TON × rate"') + '<span class="usc-hint" id="amount-hint"></span>', 'req') +
           field('Driver Name', input('driver', e.driver, 'list="dl-drivers" autocomplete="off"')) +
           field('Remarks', input('remarks', e.remarks)) +
         '</div>' +
         '<div class="usc-hint" id="entry-status" style="margin-top:12px"></div>' +
-        '<div class="form-actions"><button class="usc-btn usc-btn-primary" type="submit">' + (state.editId ? 'Update Entry' : 'Save Entry') + '</button>' +
+        '<div class="form-actions"><button class="usc-btn usc-btn-primary" type="submit">' + saveLabel() + '</button>' +
         '<button class="usc-btn" type="button" data-action="reset-entry">' + (state.editId ? 'Cancel' : 'Reset') + '</button></div>' +
         datalist('dl-parties', partyNames()) + datalist('dl-drivers', db.drivers.map(function (d) { return d.name; })) +
         datalist('dl-vehicles', unique(db.entries.map(function (x) { return x.vehicle; }).concat(db.drivers.map(function (d) { return d.vehicle; }))).filter(Boolean)) +
@@ -431,17 +453,53 @@
     var reg = regDateOf(d.date, d.time, d.shift === 'AUTO' ? shiftOf(d.time) : d.shift), rh = document.getElementById('reg-hint');
     if (rh) rh.textContent = reg !== d.date ? 'Goes in the register of ' + fmtDate(reg) + ' (night shift)' : '';
     f.elements.amount.placeholder = calc ? calc.toFixed(2) : 'TON × rate';
-    hint.textContent = d.mode === 'Credit' ? 'Bill sale: TON × rate = ' + inr(calc) + (d.amount ? '' : ' (used if left blank)') : (d.amount ? '' : calc ? 'Leave blank to use TON × rate = ' + inr(calc) : 'Type the amount received');
+    hint.textContent = d.amount && calc && Math.abs(num(d.amount) - calc) >= 0.01 ? 'TON × rate = ' + inr(calc) + ' — clear this box to use it' : d.mode === 'Credit' ? 'Bill sale: TON × rate = ' + inr(calc) + (d.amount ? '' : ' (used if left blank)') : (d.amount ? '' : calc ? 'Leave blank to use TON × rate = ' + inr(calc) : 'Type the amount received');
     state.draft = Object.assign(state.draft || {}, d);
+  }
+  var MAX_TON = 1000;
+  // Unusual but possible values: the person is asked once, then can save anyway.
+  function entryWarnings(d) {
+    var w = [], calc = entryComputed(d), amt = d.amount === '' ? calc : num(d.amount), ton0 = num(d.weight);
+    var old = state.editId && db.entries.find(function (x) { return x.id === state.editId; });
+    if (d.date > today()) w.push('Date is in the future (' + fmtDate(d.date) + ').');
+    else if (!old && d.date < addDays(today(), -31)) w.push('Date is more than a month old (' + fmtDate(d.date) + ').');
+    if (!old || num(old.weight) !== ton0) {
+      var recent = db.entries.slice(-50).map(function (x) { return num(x.weight); }).sort(function (a, b) { return a - b; });
+      var usual = recent.length >= 10 ? recent[Math.floor(recent.length / 2)] : 0;
+      if (usual ? ton0 > usual * 3 || ton0 < usual / 5 : ton0 > 500) w.push('Weight ' + ton(ton0) + ' TON' + (usual ? ', but most vehicles are around ' + ton(usual) : ' is very high') + '.');
+    }
+    if (!amt) w.push('Amount is ₹ 0.');
+    else if (old && calc && d.amount !== '' && num(old.amount) === amt && Math.abs(calc - amt) >= 0.01 && (num(old.weight) !== ton0 || num(old.rate) !== num(d.rate) || old.material !== d.material)) w.push('Amount is still the old ' + inr(amt) + ', but TON × rate is now ' + inr(calc) + '.');
+    else if (!old && calc && (amt > calc * 2 || amt < calc / 2)) w.push('Amount is ' + inr(amt) + ', but TON × rate is ' + inr(calc) + '.');
+    return w.join(' ');
+  }
+  function saveLabel() { return state.editId ? 'Update Entry' : 'Save Entry'; }
+  function clearWarning(f) {
+    if (!state.warned) return;
+    state.warned = ''; document.getElementById('entry-status').textContent = '';
+    f.querySelector('button[type=submit]').textContent = saveLabel();
   }
   function validateEntry(d) {
     var miss = [['vehicle', 'Vehicle Number'], ['party', 'Party Name'], ['material', 'Material'], ['weight', 'Weight'], ['mode', 'Payment Mode']].find(function (x) { return !d[x[0]]; });
+    if (!d.date) return { field: 'date', msg: 'MISSING: Date' };
+    if (!d.time) return { field: 'time', msg: 'MISSING: Time' };
+    if (d.date < '2000-01-01') return { field: 'date', msg: 'Check the year in the date' };
     if (miss) return { field: miss[0], msg: 'MISSING: ' + miss[1] };
+    var bad = [['weight', 'Weight'], ['royalty', 'Royalty'], ['rate', 'Rate'], ['dala', 'Dala'], ['amount', 'Amount']].find(function (x) { return d[x[0]] && !isNumber(d[x[0]]); });
+    if (bad) return { field: bad[0], msg: bad[1] + ' is not a correct number. Write it like 28.5' };
     if (!(num(d.weight) > 0)) return { field: 'weight', msg: 'Weight must be more than 0' };
+    if (num(d.weight) > MAX_TON) return { field: 'weight', msg: 'Weight is too high. Write TON, not KG' };
     if (!d.amount && !entryComputed(d)) return { field: d.mode === 'Credit' ? 'rate' : 'amount', msg: d.mode === 'Credit' ? 'MISSING: rate for this material — set it here or in Price List' : 'MISSING: Amount' };
     return null;
   }
+  // Puts the present time in an open form whose date and time the person has not touched.
+  function refreshClock(f) {
+    if (!followClock(state.draft)) return;
+    f.elements.date.value = state.draft.date; f.elements.time.value = state.draft.time;
+    updateEntryHints();
+  }
   function saveEntry(f) {
+    refreshClock(f);
     var d = readEntryForm(f);
     f.querySelectorAll('.usc-field').forEach(function (x) { x.classList.remove('is-error'); });
     var err = validateEntry(d), status = document.getElementById('entry-status');
@@ -450,6 +508,12 @@
       status.className = 'usc-hint danger-text'; status.textContent = err.msg; el.focus(); return;
     }
     sync();
+    var warn = entryWarnings(d);
+    if (warn && state.warned !== warn) {
+      state.warned = warn;
+      status.className = 'usc-hint danger-text'; status.textContent = 'CHECK: ' + warn + ' If it is correct, press Save anyway.';
+      f.querySelector('button[type=submit]').textContent = 'Save anyway'; return;
+    }
     var i = state.editId ? db.entries.findIndex(function (x) { return x.id === state.editId; }) : -1;
     if (state.editId && i < 0) { status.className = 'usc-hint danger-text'; status.textContent = 'NOT SAVED — this entry was deleted in another window'; return; }
     var rec = {
@@ -614,7 +678,17 @@
       byShift: by(es, function (e) { return e.shift; }, function (e) { return e.weight; })
     };
   }
+  // "Today" and the other range buttons follow the register day: until 7 AM the running night shift is still yesterday's.
+  function applyRange() {
+    var r = state.reportRange, td = currentRegDate();
+    if (r === 'today') { state.reportFrom = state.reportTo = td; }
+    if (r === 'week') { state.reportFrom = addDays(td, -6); state.reportTo = td; }
+    if (r === 'month') { state.reportFrom = td.slice(0, 8) + '01'; state.reportTo = td; }
+    if (r === 'lastmonth') { var d0 = parseDate(td.slice(0, 8) + '01'); d0.setDate(0); state.reportTo = isoDate(d0); state.reportFrom = isoDate(d0).slice(0, 8) + '01'; }
+  }
+
   function viewReports() {
+    applyRange();
     var f = state.reportFrom, t = state.reportTo, r = reportData(f, t);
     var mats = Object.keys(r.byMatQty).sort(function (a, b) { return r.byMatQty[b] - r.byMatQty[a]; });
     var parties = Object.keys(r.byPartyQty).sort(function (a, b) { return r.byPartyAmt[b] - r.byPartyAmt[a]; });
@@ -713,7 +787,8 @@
       ev.preventDefault();
       var data = {}; Array.prototype.forEach.call(form.elements, function (el) { if (el.name) data[el.name] = el.value.trim(); });
       sync();
-      var err = onSubmit(data) || (save() ? '' : NOT_SAVED);
+      var wrong = ['amount', 'qty', 'rate', 'opening'].find(function (k) { return data[k] && !isNumber(k === 'opening' ? data[k].replace(/^-/, '') : data[k]); });
+      var err = (data.date === '' ? 'MISSING: Date' : wrong ? '"' + data[wrong] + '" is not a correct number' : '') || onSubmit(data) || (save() ? '' : NOT_SAVED);
       if (err) { dlg.querySelector('[data-err]').textContent = err; return; }
       dlg.close(); render(); if (doneMsg) toast(doneMsg(data));
     });
@@ -1025,12 +1100,7 @@
       case 'day-prev': state.salesDate = addDays(state.salesDate, -1); render(); break;
       case 'day-next': state.salesDate = addDays(state.salesDate, 1); render(); break;
       case 'range':
-        var r = t.getAttribute('data-range'), td = today();
-        if (r === 'today') { state.reportFrom = state.reportTo = td; }
-        if (r === 'week') { state.reportFrom = addDays(td, -6); state.reportTo = td; }
-        if (r === 'month') { state.reportFrom = td.slice(0, 8) + '01'; state.reportTo = td; }
-        if (r === 'lastmonth') { var d0 = parseDate(td.slice(0, 8) + '01'); d0.setDate(0); state.reportTo = isoDate(d0); state.reportFrom = isoDate(d0).slice(0, 8) + '01'; }
-        render(); break;
+        state.reportRange = t.getAttribute('data-range'); render(); break;
       case 'print': window.print(); break;
       case 'export-day': exportDay(); break;
       case 'export-report': exportReport(); break;
@@ -1050,15 +1120,22 @@
   });
   document.addEventListener('change', function (ev) {
     var b = ev.target.getAttribute && ev.target.getAttribute('data-bind');
-    if (b) { state[b] = ev.target.value; if (b === 'reportFrom' && state.reportTo < state.reportFrom) state.reportTo = state.reportFrom; if (b === 'reportTo' && state.reportFrom > state.reportTo) state.reportFrom = state.reportTo; render(); return; }
+    if (b) { state[b] = ev.target.value; if (b.indexOf('report') === 0) state.reportRange = ''; if (b === 'reportFrom' && state.reportTo < state.reportFrom) state.reportTo = state.reportFrom; if (b === 'reportTo' && state.reportFrom > state.reportTo) state.reportFrom = state.reportTo; render(); return; }
     if (ev.target.form && ev.target.form.id === 'entry-form') {
-      if (ev.target.name === 'material') { ev.target.form.elements.rate.value = rateOf(ev.target.value) || ''; }
+      touched(ev.target);
+      if (ev.target.name === 'material') { state.draft.rateSet = false; ev.target.form.elements.rate.value = rateOf(ev.target.value) || ''; }
       if (ev.target.name === 'date') { updateEntryHints(); render(); return; }
       updateEntryHints();
     }
   });
+  function touched(el) {
+    if (el.name === 'date' || el.name === 'time') state.draft.timeSet = true;
+    if (el.name === 'rate') state.draft.rateSet = true;
+    clearWarning(el.form);
+  }
   document.addEventListener('input', function (ev) {
     if (ev.target.form && ev.target.form.id === 'entry-form') {
+      touched(ev.target);
       if (ev.target.name === 'vehicle') { var known = db.drivers.find(function (d) { return d.vehicle === ev.target.value.toUpperCase().replace(/\s+/g, ''); }); if (known && !ev.target.form.elements.driver.value) ev.target.form.elements.driver.value = known.name; }
       var fld = ev.target.closest('.usc-field'); if (fld) fld.classList.remove('is-error');
       updateEntryHints();
@@ -1069,6 +1146,8 @@
     if (f.id === 'entry-form') { ev.preventDefault(); saveEntry(f); }
     if (f.id === 'price-form') {
       ev.preventDefault();
+      var wrong = Array.prototype.find.call(f.querySelectorAll('input'), function (x) { return x.value.trim() && !isNumber(x.name.indexOf('open-') === 0 ? x.value.trim().replace(/^-/, '') : x.value); });
+      if (wrong) { toast('NOT SAVED — "' + wrong.value + '" is not a correct number', 6000); wrong.focus(); return; }
       var edits = {};
       f.querySelectorAll('[data-name]').forEach(function (b, i) { edits[b.getAttribute('data-name')] = [f.elements['rate-' + i], f.elements['open-' + i]]; });
       sync();
@@ -1111,5 +1190,6 @@
   window.addEventListener('hashchange', render);
   render();
   // keep the shift badge honest across 7 AM / 7 PM
+  setInterval(function () { var f = document.getElementById('entry-form'); if (f && ['date', 'time'].indexOf((document.activeElement || {}).name) < 0) refreshClock(f); }, 20 * 1000);
   setInterval(function () { var b = document.querySelector('.topbar .usc-badge'); if (b && !document.querySelector('dialog[open]') && route().page === 'dashboard') render(); }, 5 * 60 * 1000);
 })();
