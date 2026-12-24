@@ -67,6 +67,15 @@
   function ton(n) { return round2(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function inr(n) { return U.formatINR(round2(n), Math.abs(n % 1) > 0.001 ? 2 : 0); }
   function shiftOf(time) { var h = parseInt((time || '12').split(':')[0], 10); return h >= 7 && h < 19 ? 'DAY' : 'NIGHT'; }
+  // Register date: a Night-shift entry made between midnight and 7 AM belongs to the previous day's
+  // register, as in the Excel sheets where the whole night shift sits on the day it started.
+  function regDateOf(date, time, shift) {
+    var h = parseInt((time || '12').split(':')[0], 10);
+    return shift === 'NIGHT' && h < 7 && date ? addDays(date, -1) : date;
+  }
+  function regDate(e) { return regDateOf(e.date, e.time, e.shift); }
+  function currentRegDate() { var t = nowTime(); return regDateOf(today(), t, shiftOf(t)); }
+  function byDateTime(a, b) { return (a.date + a.time).localeCompare(b.date + b.time); }
   function isCredit(e) { return e.mode === 'Credit'; }
   function rateOf(material) { var m = db.materials.find(function (x) { return x.name === material; }); return m ? num(m.rate) : 0; }
   function inRange(d, from, to) { return d >= from && d <= to; }
@@ -142,7 +151,7 @@
   var TITLES = {}; NAV.forEach(function (n) { TITLES[n[0]] = n[1]; });
   TITLES.party = 'Customer Ledger'; TITLES.challan = 'Challan';
 
-  var state = { salesDate: today(), salesShift: 'ALL', reportFrom: today(), reportTo: today(), editId: null, draft: null };
+  var state = { salesDate: currentRegDate(), salesShift: 'ALL', reportFrom: today(), reportTo: today(), editId: null, draft: null };
 
   function route() {
     var h = (location.hash || '#dashboard').slice(1).split('/');
@@ -270,20 +279,21 @@
 
   // ---------- views ----------
   function viewDashboard() {
-    var t = today(), es = db.entries.filter(function (e) { return e.date === t; });
+    var t = currentRegDate(), es = db.entries.filter(function (e) { return regDate(e) === t; });
+    var cap = t === today() ? 'Today' : 'Register ' + shortDay(t) + ' (night)';
     var qty = sum(es, function (e) { return e.weight; }), sales = sum(es, function (e) { return e.amount; });
     var mat = by(es, function (e) { return e.material; }, function (e) { return e.weight; });
     var days = [], prod = [], sold = [];
     for (var i = 5; i >= 0; i--) {
       var d = addDays(t, -i); days.push(shortDay(d));
       prod.push(sum(db.production.filter(function (x) { return x.date === d; }), function (x) { return x.qty; }));
-      sold.push(sum(db.entries.filter(function (x) { return x.date === d; }), function (x) { return x.weight; }));
+      sold.push(sum(db.entries.filter(function (x) { return regDate(x) === d; }), function (x) { return x.weight; }));
     }
     var recent = db.entries.slice().sort(function (a, b) { return (b.date + b.time).localeCompare(a.date + a.time); }).slice(0, 6);
     return '<div class="kpis">' +
-        stat('truck', 'Total Vehicles', es.length, 'Today') +
-        stat('stack', 'Total Quantity', ton(qty) + ' <span class="small">TON</span>', 'Today') +
-        stat('rupee', 'Total Sales', money(sales), 'Today') +
+        stat('truck', 'Total Vehicles', es.length, cap) +
+        stat('stack', 'Total Quantity', ton(qty) + ' <span class="small">TON</span>', cap) +
+        stat('rupee', 'Total Sales', money(sales), cap) +
         stat('doc', 'Outstanding', money(totalOutstanding()), 'Pending', true) +
       '</div>' +
       '<a class="usc-btn usc-btn-primary tiles-cta" href="#entry" style="justify-content:center;text-decoration:none">' + icon('plus') + 'New Vehicle Entry</a>' +
@@ -294,7 +304,7 @@
       '<div class="grid two">' +
         card('Daily Production vs Sales (TON)', barChart(days, prod, sold, { a: 'Production', b: 'Sales' })) +
         card('Recent Vehicle Entries', table(['Time', 'Vehicle No', 'Material', '#Qty (TON)', 'Party'], recent.map(function (e) {
-          return '<tr><td>' + (e.date === t ? '' : shortDay(e.date) + ' ') + esc(e.time) + '</td><td class="usc-plate">' + esc(e.vehicle) + '</td><td>' + esc(e.material) + '</td><td class="num">' + ton(e.weight) + '</td><td>' + esc(e.party) + '</td></tr>';
+          return '<tr><td>' + (e.date === today() ? '' : shortDay(e.date) + ' ') + esc(e.time) + '</td><td class="usc-plate">' + esc(e.vehicle) + '</td><td>' + esc(e.material) + '</td><td class="num">' + ton(e.weight) + '</td><td>' + esc(e.party) + '</td></tr>';
         }), '', 'No entries yet. Add the first vehicle from <a href="#entry">Vehicle Entry</a>.'), '<a class="usc-btn usc-btn-sm usc-btn-ghost" href="#sales">View All</a>') +
       '</div>';
   }
@@ -313,11 +323,12 @@
     if (!e) e = state.draft = blankEntry();
     var rate = e.rate !== '' && e.rate != null ? e.rate : rateOf(e.material);
     var autoShift = shiftOf(e.time);
-    var todays = db.entries.filter(function (x) { return x.date === e.date; }).sort(function (a, b) { return b.time.localeCompare(a.time); }).slice(0, 8);
+    var reg = regDateOf(e.date, e.time, e.shift === 'AUTO' || !e.shift ? shiftOf(e.time) : e.shift);
+    var todays = db.entries.filter(function (x) { return regDate(x) === reg; }).sort(function (a, b) { return byDateTime(b, a); }).slice(0, 8);
     var form =
       '<form id="entry-form" class="usc-card-body" novalidate>' +
         '<div class="form-grid">' +
-          field('Date', input('date', e.date, 'type="date" required')) +
+          field('Date', input('date', e.date, 'type="date" required') + '<span class="usc-hint" id="reg-hint">' + (reg !== e.date ? 'Goes in the register of ' + fmtDate(reg) + ' (night shift)' : '') + '</span>') +
           field('Time', input('time', e.time, 'type="time" required')) +
           field('Shift', select('shift', [['AUTO', 'Auto — ' + (autoShift === 'DAY' ? 'Day Shift' : 'Night Shift')], ['DAY', 'Day Shift'], ['NIGHT', 'Night Shift']], e.shift || 'AUTO'), '') +
           field('Token No.', input('token', e.token, 'inputmode="numeric" class="usc-input usc-plate"')) +
@@ -342,7 +353,7 @@
       '</form>';
     return '<div class="grid wide-left">' +
       '<section class="usc-card"><div class="usc-band">' + (state.editId ? 'Edit Vehicle Entry' : 'New Vehicle Entry') + '</div>' + form + '</section>' +
-      card('Entries on ' + fmtDate(e.date), table(['Time', 'Vehicle', 'Material', '#TON', '#Amount', ''], todays.map(function (x) {
+      card('Register of ' + fmtDate(reg), table(['Time', 'Vehicle', 'Material', '#TON', '#Amount', ''], todays.map(function (x) {
         return '<tr><td>' + esc(x.time) + ' ' + shiftBadge(x.shift) + '</td><td class="usc-plate"><a href="#entry/' + x.id + '" title="Edit this entry">' + esc(x.vehicle) + '</a></td><td>' + esc(x.material) + '</td><td class="num">' + ton(x.weight) + '</td><td class="num">' + inr(x.amount) + '</td><td><div class="row-actions"><a class="usc-btn" href="#challan/' + x.id + '">Challan</a></div></td></tr>';
       }), '', 'No entries for this date yet.'), '<a class="usc-btn usc-btn-sm usc-btn-ghost" href="#sales">All entries</a>') +
     '</div>';
@@ -361,6 +372,8 @@
     var f = document.getElementById('entry-form'); if (!f) return;
     var d = readEntryForm(f), calc = entryComputed(d), hint = document.getElementById('amount-hint');
     var autoOpt = f.elements.shift.options[0]; autoOpt.textContent = 'Auto — ' + (shiftOf(d.time) === 'DAY' ? 'Day Shift' : 'Night Shift');
+    var reg = regDateOf(d.date, d.time, d.shift === 'AUTO' ? shiftOf(d.time) : d.shift), rh = document.getElementById('reg-hint');
+    if (rh) rh.textContent = reg !== d.date ? 'Goes in the register of ' + fmtDate(reg) + ' (night shift)' : '';
     f.elements.amount.placeholder = calc ? calc.toFixed(2) : 'TON × rate';
     hint.textContent = d.mode === 'Credit' ? 'Bill sale: TON × rate = ' + inr(calc) + (d.amount ? '' : ' (used if left blank)') : (d.amount ? '' : calc ? 'Leave blank to use TON × rate = ' + inr(calc) : 'Type the amount received');
     state.draft = Object.assign(state.draft || {}, d);
@@ -404,10 +417,10 @@
   }
 
   function viewSales() {
-    var d = state.salesDate, es = db.entries.filter(function (e) { return e.date === d && (state.salesShift === 'ALL' || e.shift === state.salesShift); });
+    var d = state.salesDate, es = db.entries.filter(function (e) { return regDate(e) === d && (state.salesShift === 'ALL' || e.shift === state.salesShift); });
     var groups = [['DAY', 'Credit', '☀ Day Shift — Bill Sale (Credit)'], ['DAY', 'Cash', '☀ Day Shift — Cash / GPay / UPI'], ['NIGHT', 'Credit', '☾ Night Shift — Bill Sale (Credit)'], ['NIGHT', 'Cash', '☾ Night Shift — Cash / GPay / UPI']];
     var sections = groups.map(function (g) {
-      var rows = es.filter(function (e) { return e.shift === g[0] && (g[1] === 'Credit' ? isCredit(e) : !isCredit(e)); }).sort(function (a, b) { return a.time.localeCompare(b.time); });
+      var rows = es.filter(function (e) { return e.shift === g[0] && (g[1] === 'Credit' ? isCredit(e) : !isCredit(e)); }).sort(byDateTime);
       if (!rows.length) return '';
       return '<section class="usc-card"><div class="section-title ' + g[0].toLowerCase() + '">' + g[2] + '<span class="usc-badge" style="margin-left:auto">' + rows.length + ' trips</span></div>' +
         table(['S.No', 'Time', 'Token', 'Vehicle No.', 'Place', 'Party', 'Material', '#Weight (TON)', '#Royalty', g[1] === 'Credit' ? '#Dala (₹)' : 'Mode', '#Amount (₹)', ''], rows.map(function (e, i) {
@@ -447,7 +460,7 @@
       return '<tr><td>' + fmtDate(p.date) + '</td><td>' + esc(p.material) + '</td><td class="num">' + ton(p.qty) + '</td><td>' + esc(p.note) + '</td><td><div class="row-actions"><button class="usc-btn" data-action="del-production" data-id="' + p.id + '">Delete</button></div></td></tr>';
     });
     var prodSeries = days.map(function (d) { return sum(db.production.filter(function (x) { return x.date === d; }), function (x) { return x.qty; }); });
-    var saleSeries = days.map(function (d) { return sum(db.entries.filter(function (x) { return x.date === d; }), function (x) { return x.weight; }); });
+    var saleSeries = days.map(function (d) { return sum(db.entries.filter(function (x) { return regDate(x) === d; }), function (x) { return x.weight; }); });
     return '<div class="grid wide-left" style="align-items:start">' +
       card('Material Stock (TON)', table(['Material', '#Opening', '#Inward (Production)', '#Outward (Sales)', '#Stock'], rows,
         '<tr><td>Total</td><td class="num">' + ton(tot[0]) + '</td><td class="num">' + ton(tot[1]) + '</td><td class="num">' + ton(tot[2]) + '</td><td class="num">' + ton(tot[3]) + '</td></tr>'),
@@ -523,13 +536,13 @@
   }
 
   function reportData(from, to) {
-    var es = db.entries.filter(function (e) { return inRange(e.date, from, to); });
+    var es = db.entries.filter(function (e) { return inRange(regDate(e), from, to); });
     var ex = db.expenses.filter(function (e) { return inRange(e.date, from, to); });
     var pay = db.payments.filter(function (e) { return inRange(e.date, from, to); });
     var daily = [], d = from, guard = 0;
     while (d <= to && guard++ < 400) {
       var dd = d;
-      daily.push({ date: dd, qty: sum(es.filter(function (e) { return e.date === dd; }), function (e) { return e.weight; }), sales: sum(es.filter(function (e) { return e.date === dd; }), function (e) { return e.amount; }), trips: es.filter(function (e) { return e.date === dd; }).length });
+      daily.push({ date: dd, qty: sum(es.filter(function (e) { return regDate(e) === dd; }), function (e) { return e.weight; }), sales: sum(es.filter(function (e) { return regDate(e) === dd; }), function (e) { return e.amount; }), trips: es.filter(function (e) { return regDate(e) === dd; }).length });
       d = addDays(d, 1);
     }
     return {
@@ -719,10 +732,10 @@
 
   // ---------- Excel ----------
   function needXLSX() { if (!window.XLSX) { toast('Excel library did not load — check the internet connection and reload'); return false; } return true; }
-  var ENTRY_HEAD = ['Date', 'Time', 'Shift', 'Token No', 'Vehicle No', 'Place', 'Party', 'Material', 'Weight (TON)', 'Royalty (TON)', 'Payment Mode', 'Rate', 'Dala', 'Amount', 'Driver', 'Remarks'];
-  function entryRow(e) { return [fmtDate(e.date), e.time, e.shift === 'DAY' ? 'Day' : 'Night', e.token, e.vehicle, e.place, e.party, e.material, e.weight, e.royalty, e.mode, e.rate, e.dala, e.amount, e.driver, e.remarks]; }
+  var ENTRY_HEAD = ['Date', 'Time', 'Shift', 'Token No', 'Vehicle No', 'Place', 'Party', 'Material', 'Weight (TON)', 'Royalty (TON)', 'Payment Mode', 'Rate', 'Dala', 'Amount', 'Driver', 'Remarks', 'Register Date'];
+  function entryRow(e) { return [fmtDate(e.date), e.time, e.shift === 'DAY' ? 'Day' : 'Night', e.token, e.vehicle, e.place, e.party, e.material, e.weight, e.royalty, e.mode, e.rate, e.dala, e.amount, e.driver, e.remarks, fmtDate(regDate(e))]; }
   function sheet(rows, widths) { var ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = (widths || rows[0].map(function () { return 14; })).map(function (w) { return { wch: w }; }); return ws; }
-  function sortEntries(list) { return list.slice().sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); }); }
+  function sortEntries(list) { return list.slice().sort(byDateTime); }
   function exportFile(wb, name) { XLSX.writeFile(wb, name); toast('Downloaded ' + name); }
 
   function exportAll() {
@@ -739,7 +752,7 @@
   }
   function exportDay() {
     if (!needXLSX()) return;
-    var es = sortEntries(db.entries.filter(function (e) { return e.date === state.salesDate; }));
+    var es = sortEntries(db.entries.filter(function (e) { return regDate(e) === state.salesDate; }));
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheet([ENTRY_HEAD].concat(es.map(entryRow))), fmtDate(state.salesDate));
     exportFile(wb, 'DailySales_' + state.salesDate + '.xlsx');
@@ -860,7 +873,7 @@
     save();
     var noRate = fresh.filter(function (e) { return isCredit(e) && !e.amount; }).length;
     toast('Imported ' + fresh.length + ' entries' + (added.length - fresh.length ? ' (' + (added.length - fresh.length) + ' duplicates skipped)' : '') + (noRate ? ' — ' + noRate + ' bill sales have no rate yet; set rates in Price List' : ''), 6000);
-    if (fresh.length) { var last = fresh[fresh.length - 1].date; state.salesDate = last; }
+    if (fresh.length) { state.salesDate = regDate(fresh[fresh.length - 1]); }
     render();
   }
 
