@@ -558,9 +558,25 @@
       return '<option value="' + esc(v) + '"' + (String(v) === String(value) ? ' selected' : '') + '>' + esc(l) + '</option>';
     }).join('') + '</select>';
   }
-  function table(head, rows, foot, emptyText) {
+  // On a phone a wide table is shown as cards. `cols` says where each column goes on the card (see "Cards" in app.css):
+  // title/amount = first line, sub/side = second line, info = the rest, acts = buttons, hide = not shown.
+  // A "+" after the place also shows the column's name.
+  function table(head, rows, foot, emptyText, cols) {
     if (!rows.length) return '<div class="empty">' + (emptyText || 'Nothing here yet.') + '</div>';
-    return '<div class="usc-table-wrap"><table class="usc-table"><thead><tr>' + head.map(function (h) {
+    if (cols) {
+      cols = cols.split(' ');
+      var place = function (row, isFoot) {
+        var i = 0;
+        return row.replace(/<td( colspan="(\d+)")?/g, function (tag, x, span) {
+          var c = cols[i].replace('+', ''), label = cols[i] !== c, name = head[i].replace(/^#/, '').replace(/ \(.*\)$/, '');
+          if (isFoot) { if (!i) { c = 'title'; label = false; } else if (c === 'amount' && label) c = 'info'; }
+          i += +span || 1;
+          return tag + ' data-place="' + c + '"' + (label ? ' data-label="' + name + '"' : '');
+        });
+      };
+      rows = rows.map(function (r) { return place(r); }); foot = foot && place(foot, true);
+    }
+    return '<div class="usc-table-wrap"><table class="usc-table' + (cols ? ' as-cards' : '') + '"><thead><tr>' + head.map(function (h) {
       return '<th' + (h.charAt(0) === '#' ? ' class="num"' : '') + '>' + h.replace(/^#/, '') + '</th>';
     }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody>' + (foot ? '<tfoot>' + foot + '</tfoot>' : '') + '</table></div>';
   }
@@ -652,7 +668,7 @@
         card('Daily Production vs Sales (TON)', barChart(days, prod, sold, { a: 'Production', b: 'Sales' })) +
         card('Recent Vehicle Entries', table(['Time', 'Vehicle No', 'Material', '#Qty (TON)', 'Party'], recent.map(function (e) {
           return '<tr><td>' + (e.date === today() ? '' : shortDay(e.date) + ' ') + esc(e.time) + '</td><td class="usc-plate">' + esc(e.vehicle) + '</td><td>' + esc(e.material) + '</td><td class="num">' + ton(e.weight) + '</td><td>' + esc(e.party) + '</td></tr>';
-        }), '', 'No entries yet. Add the first vehicle from <a href="#entry">Vehicle Entry</a>.'), '<a class="usc-btn usc-btn-sm usc-btn-ghost" href="#sales">View All</a>') +
+        }), '', 'No entries yet. Add the first vehicle from <a href="#entry">Vehicle Entry</a>.', 'info title sub amount+ info'), '<a class="usc-btn usc-btn-sm usc-btn-ghost" href="#sales">View All</a>') +
       '</div>';
   }
 
@@ -732,7 +748,7 @@
       '<section class="usc-card"><div class="usc-band">' + (state.editId ? 'Edit Vehicle Entry' : 'New Vehicle Entry') + '</div>' + form + '</section>' +
       card('Register of ' + fmtDate(reg), table(['Time', 'Vehicle', 'Material', '#TON', '#Amount', ''], todays.map(function (x) {
         return '<tr><td>' + esc(x.time) + ' ' + shiftBadge(x.shift) + '</td><td class="usc-plate"><a href="#entry/' + x.id + '" title="Edit this entry">' + esc(x.vehicle) + '</a></td><td>' + esc(x.material) + '</td><td class="num">' + ton(x.weight) + '</td><td class="num">' + inr(x.amount) + '</td><td><div class="row-actions"><a class="usc-btn" href="#challan/' + x.id + '">Challan</a></div></td></tr>';
-      }), '', 'No entries for this date yet.'), '<a class="usc-btn usc-btn-sm usc-btn-ghost" href="#sales">All entries</a>') +
+      }), '', 'No entries for this date yet.', 'info title sub side+ amount acts'), '<a class="usc-btn usc-btn-sm usc-btn-ghost" href="#sales">All entries</a>') +
     '</div>';
   }
   function unique(a) { return a.filter(function (v, i) { return a.indexOf(v) === i; }); }
@@ -878,12 +894,12 @@
     var sections = groups.map(function (g) {
       var rows = es.filter(function (e) { return e.shift === g[0] && (g[1] === 'Credit' ? isCredit(e) : !isCredit(e)); }).sort(byDateTime);
       if (!rows.length) return '';
-      return '<section class="usc-card"><div class="section-title ' + g[0].toLowerCase() + '">' + g[2] + '<span class="usc-badge" style="margin-left:auto">' + rows.length + ' trips</span></div>' +
+      return '<section class="usc-card"><div class="section-title ' + g[0].toLowerCase() + '">' + g[2] + '<span class="usc-badge" style="margin-left:auto">' + rows.length + (rows.length === 1 ? ' trip' : ' trips') + '</span></div>' +
         table(['S.No', 'Time', 'Token', 'Vehicle No.', 'Place', 'Party', 'Material', '#Weight (TON)', '#Royalty', g[1] === 'Credit' ? '#Dala (₹)' : 'Mode', '#Amount (₹)', ''], rows.map(function (e, i) {
           return '<tr><td>' + (i + 1) + '</td><td>' + esc(e.time) + '</td><td class="usc-plate">' + esc(e.token) + '</td><td class="usc-plate">' + esc(e.vehicle) + '</td><td>' + esc(e.place) + '</td><td>' + esc(e.party) + '</td><td>' + esc(e.material) + '</td><td class="num">' + ton(e.weight) + '</td><td class="num">' + ton(e.royalty) + '</td>' +
             (g[1] === 'Credit' ? '<td class="num">' + inr(e.dala) + '</td>' : '<td>' + modeBadge(e.mode) + '</td>') + '<td class="num">' + inr(e.amount) + '</td>' +
             '<td><div class="row-actions"><a class="usc-btn" href="#challan/' + e.id + '">Challan</a>' + (mayEdit(e) ? '<a class="usc-btn" href="#entry/' + e.id + '">Edit</a>' : '') + '<button class="usc-btn" data-action="del-entry" data-id="' + e.id + '">Delete</button></div></td></tr>';
-        }), '<tr><td colspan="7">Total</td><td class="num">' + ton(sum(rows, function (e) { return e.weight; })) + '</td><td class="num">' + ton(sum(rows, function (e) { return e.royalty; })) + '</td><td class="num">' + (g[1] === 'Credit' ? inr(sum(rows, function (e) { return e.dala; })) : '') + '</td><td class="num">' + inr(sum(rows, function (e) { return e.amount; })) + '</td><td></td></tr>') + '</section>';
+        }), '<tr><td colspan="7">Total</td><td class="num">' + ton(sum(rows, function (e) { return e.weight; })) + '</td><td class="num">' + ton(sum(rows, function (e) { return e.royalty; })) + '</td><td class="num">' + (g[1] === 'Credit' ? inr(sum(rows, function (e) { return e.dala; })) : '') + '</td><td class="num">' + inr(sum(rows, function (e) { return e.amount; })) + '</td><td></td></tr>', '', 'hide info info+ title info sub info info+ info+ ' + (g[1] === 'Credit' ? 'side+' : 'side') + ' amount acts') + '</section>';
     }).join('');
     var pay = by(es, function (e) { return e.mode; }, function (e) { return e.amount; });
     var snap = [
@@ -899,7 +915,7 @@
         '<button class="usc-btn" data-action="export-day">' + icon('download') + 'Export Excel</button>' +
         '<button class="usc-btn" data-action="print">' + icon('print') + 'Print</button>' +
       '</div>' +
-      '<div class="grid two" style="align-items:start">' + card('Daily Snapshot — ' + fmtLong(d), table(['Item', '#Value'], snap.map(function (s) { return '<tr><td>' + s[0] + '</td><td class="num">' + s[1] + '</td></tr>'; }))) +
+      '<div class="grid two day-summary" style="align-items:start">' + card('Daily Snapshot — ' + fmtLong(d), table(['Item', '#Value'], snap.map(function (s) { return '<tr><td>' + s[0] + '</td><td class="num">' + s[1] + '</td></tr>'; }))) +
       card('Payment Summary', table(['Mode', '#Amount'], Object.keys(pay).map(function (k) { return '<tr><td>' + modeBadge(k) + '</td><td class="num">' + inr(pay[k]) + '</td></tr>'; }), '', 'No payments.')) + '</div>' +
       (sections || card('Daily Sale Register — ' + fmtDate(d), '<div class="empty">No entries for ' + fmtLong(d) + '.</div>'));
   }
@@ -919,11 +935,11 @@
     var saleSeries = days.map(function (d) { return sum(db.entries.filter(function (x) { return regDate(x) === d; }), function (x) { return x.weight; }); });
     return '<div class="grid wide-left" style="align-items:start">' +
       card('Material Stock (TON)', table(['Material', '#Opening', '#Inward (Production)', '#Outward (Sales)', '#Stock'], rows,
-        '<tr><td>Total</td><td class="num">' + ton(tot[0]) + '</td><td class="num">' + ton(tot[1]) + '</td><td class="num">' + ton(tot[2]) + '</td><td class="num">' + ton(tot[3]) + '</td></tr>'),
+        '<tr><td>Total</td><td class="num">' + ton(tot[0]) + '</td><td class="num">' + ton(tot[1]) + '</td><td class="num">' + ton(tot[2]) + '</td><td class="num">' + ton(tot[3]) + '</td></tr>', '', 'title info+ info+ info+ amount'),
         '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="add-production">' + icon('plus', 16) + 'Add Production</button>') +
       card('Stock Trend — last 7 days (TON)', barChart(days.map(shortDay), prodSeries, saleSeries, { a: 'Inward', b: 'Outward' })) +
       '</div>' +
-      card('Production / Inward Log', table(['Date', 'Material', '#Qty (TON)', 'Note', ''], prodRows, '', 'No production recorded. Use “Add Production” to record crushed output; opening stock is set in Price List.'));
+      card('Production / Inward Log', table(['Date', 'Material', '#Qty (TON)', 'Note', ''], prodRows, '', 'No production recorded. Use “Add Production” to record crushed output; opening stock is set in Price List.', 'sub title amount+ info acts'));
   }
 
   function viewParties() {
@@ -934,7 +950,7 @@
       card('Customer Ledger', table(['Customer', 'Phone', '#Trips', '#Qty (TON)', '#Billed (₹)', '#Paid (₹)', '#Balance (₹)', ''], list.map(function (x) {
       return '<tr><td><a href="#party/' + encodeURIComponent(x.p.name) + '"><b>' + esc(x.p.name) + '</b></a></td><td>' + esc(x.p.phone) + '</td><td class="num">' + x.l.trips + '</td><td class="num">' + ton(x.l.qty) + '</td><td class="num">' + inr(x.l.billed) + '</td><td class="num">' + inr(x.l.paid) + '</td><td class="num ' + (x.l.balance > 0.5 ? 'danger-text' : '') + '">' + balanceText(x.l.balance) + '</td>' +
         '<td><div class="row-actions"><button class="usc-btn" data-action="receive" data-party="' + esc(x.p.name) + '">Receive</button><button class="usc-btn" data-action="edit-party" data-id="' + x.p.id + '">Edit</button></div></td></tr>';
-    }), '<tr><td colspan="4">Total (outstanding − advance)</td><td class="num">' + inr(tot[0]) + '</td><td class="num">' + inr(tot[1]) + '</td><td class="num">' + balanceText(tot[2]) + '</td><td></td></tr>'),
+    }), '<tr><td colspan="4">Total (outstanding − advance)</td><td class="num">' + inr(tot[0]) + '</td><td class="num">' + inr(tot[1]) + '</td><td class="num">' + balanceText(tot[2]) + '</td><td></td></tr>', '', 'title info info+ info+ info+ info+ amount acts'),
       (db.parties.length > 1 ? '<button class="usc-btn usc-btn-sm" data-action="merge-party">Merge Duplicates</button>' : '') + '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="edit-party">' + icon('plus', 16) + 'Add Customer</button>') +
       '<p class="muted small">Billed = opening balance + Credit (Bill Sale) entries. Cash, GPay and UPI sales are paid on the spot and do not add to the balance.</p>';
   }
@@ -955,18 +971,18 @@
     var bal = 0;
     var body = rows.map(function (r) {
       bal += r.debit - r.credit;
-      return '<tr><td>' + fmtDate(r.date) + '</td><td>' + esc(r.text) + '</td><td class="num">' + (r.debit ? inr(r.debit) : '') + '</td><td class="num">' + (r.credit ? inr(r.credit) : '') + '</td><td class="num">' + inr(bal) + '</td><td>' + (r.id ? '<div class="row-actions"><a class="usc-btn" href="#challan/' + r.id + '">Challan</a></div>' : '') + '</td></tr>';
+      return '<tr><td>' + fmtDate(r.date) + '</td><td>' + esc(r.text) + '</td><td class="num">' + (r.debit ? inr(r.debit) : '') + '</td><td class="num">' + (r.credit ? inr(r.credit) : '') + '</td><td class="num">' + balanceText(bal) + '</td><td>' + (r.id ? '<div class="row-actions"><a class="usc-btn" href="#challan/' + r.id + '">Challan</a></div>' : '') + '</td></tr>';
     });
     return '<div class="toolbar no-print"><a class="usc-btn" href="#parties">‹ All customers</a><button class="usc-btn usc-btn-primary" data-action="receive" data-party="' + esc(name) + '">' + icon('plus') + 'Receive Payment</button>' + (db.parties.length > 1 ? '<button class="usc-btn" data-action="merge-party" data-party="' + esc(name) + '">Merge</button>' : '') + '<button class="usc-btn" data-action="export-party" data-party="' + esc(name) + '">' + icon('download') + 'Export Excel</button><button class="usc-btn" data-action="print">' + icon('print') + 'Print</button></div>' +
-      '<div class="kpis">' + stat('users', 'Customer', esc(name), esc(p.phone || 'No phone')) + stat('rupee', 'Total Billed', money(l.billed), 'Credit sales') + stat('wallet', 'Paid', money(l.paid), 'Payments received') + stat('doc', l.balance < -0.5 ? 'Advance' : 'Balance', money(Math.abs(l.balance)), l.balance > 0.5 ? 'Pending' : l.balance < -0.5 ? 'Paid ahead' : 'Settled', l.balance > 0.5) + '</div>' +
-      card('Ledger — ' + esc(name), table(['Date', 'Particulars', '#Debit (₹)', '#Credit (₹)', '#Balance (₹)', ''], body, '<tr><td colspan="2">Closing balance</td><td class="num">' + inr(l.billed) + '</td><td class="num">' + inr(l.paid) + '</td><td class="num">' + inr(l.balance) + '</td><td></td></tr>', 'No transactions yet.'));
+      '<div class="kpis">' + stat('users', 'Customer', '<span class="wrap">' + esc(name) + '</span>', esc(p.phone || 'No phone')) + stat('rupee', 'Total Billed', money(l.billed), 'Credit sales') + stat('wallet', 'Paid', money(l.paid), 'Payments received') + stat('doc', l.balance < -0.5 ? 'Advance' : 'Balance', money(Math.abs(l.balance)), l.balance > 0.5 ? 'Pending' : l.balance < -0.5 ? 'Paid ahead' : 'Settled', l.balance > 0.5) + '</div>' +
+      card('Ledger — ' + esc(name), table(['Date', 'Particulars', '#Debit (₹)', '#Credit (₹)', '#Balance (₹)', ''], body, '<tr><td colspan="2">Closing balance</td><td class="num">' + inr(l.billed) + '</td><td class="num">' + inr(l.paid) + '</td><td class="num">' + balanceText(l.balance) + '</td><td></td></tr>', 'No transactions yet.', 'sub title amount+ amount+ side+ acts'));
   }
 
   function viewDrivers() {
     return card('Drivers / Transporters', table(['Name', 'Phone', 'Vehicle', 'Transporter', '#Trips', ''], db.drivers.map(function (d) {
       var trips = db.entries.filter(function (e) { return e.driver && e.driver.toUpperCase() === d.name.toUpperCase(); }).length;
       return '<tr><td><b>' + esc(d.name) + '</b></td><td>' + esc(d.phone) + '</td><td class="usc-plate">' + esc(d.vehicle) + '</td><td>' + esc(d.transporter) + '</td><td class="num">' + trips + '</td><td><div class="row-actions"><button class="usc-btn" data-action="edit-driver" data-id="' + d.id + '">Edit</button><button class="usc-btn" data-action="del-driver" data-id="' + d.id + '">Delete</button></div></td></tr>';
-    }), '', 'No drivers yet. They are also added automatically when you type a new driver name in a vehicle entry.'),
+    }), '', 'No drivers yet. They are also added automatically when you type a new driver name in a vehicle entry.', 'title info amount info info+ acts'),
       '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="edit-driver">' + icon('plus', 16) + 'Add Driver</button>');
   }
 
@@ -976,7 +992,7 @@
     return '<div class="kpis">' + stat('wallet', 'Received this month', money(mt), 'Payments') + dueStat('All customers') + '</div>' +
       card('Payments Received', table(['Date', 'Customer', 'Mode', '#Amount (₹)', 'Remark', ''], list.map(function (x) {
         return '<tr><td>' + fmtDate(x.date) + '</td><td><a href="#party/' + encodeURIComponent(x.party) + '">' + esc(x.party) + '</a></td><td>' + modeBadge(x.mode) + '</td><td class="num">' + inr(x.amount) + '</td><td>' + esc(x.remark) + '</td><td><div class="row-actions"><button class="usc-btn" data-action="del-payment" data-id="' + x.id + '">Delete</button></div></td></tr>';
-      }), '', 'No payments recorded yet.'), '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="receive">' + icon('plus', 16) + 'Receive Payment</button>');
+      }), '', 'No payments recorded yet.', 'sub title side amount info acts'), '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="receive">' + icon('plus', 16) + 'Receive Payment</button>');
   }
 
   var EXPENSE_CATS = ['Diesel', 'Electricity', 'Wages / Labour', 'Machine Repair', 'Royalty / Govt Fees', 'Transport', 'Office', 'Other'];
@@ -988,7 +1004,7 @@
       '<div class="grid wide-left" style="align-items:start">' +
       card('Expenses', table(['Date', 'Category', 'Mode', '#Amount (₹)', 'Note', ''], list.map(function (x) {
         return '<tr><td>' + fmtDate(x.date) + '</td><td>' + esc(x.category) + '</td><td>' + esc(x.mode) + '</td><td class="num">' + inr(x.amount) + '</td><td>' + esc(x.note) + '</td><td><div class="row-actions"><button class="usc-btn" data-action="del-expense" data-id="' + x.id + '">Delete</button></div></td></tr>';
-      }), '', 'No expenses recorded yet.'), '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="add-expense">' + icon('plus', 16) + 'Add Expense</button>') +
+      }), '', 'No expenses recorded yet.', 'sub title side amount info acts'), '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="add-expense">' + icon('plus', 16) + 'Add Expense</button>') +
       card('This month by category', table(['Category', '#Amount (₹)'], Object.keys(cat).sort(function (a, b) { return cat[b] - cat[a]; }).map(function (k) { return '<tr><td>' + esc(k) + '</td><td class="num">' + inr(cat[k]) + '</td></tr>'; }), '', 'Nothing this month.')) +
       '</div>';
   }
@@ -1062,7 +1078,7 @@
   function viewPrices() {
     return card('Price List (₹ per TON) & Opening Stock', '<form id="price-form">' + table(['Material', 'Sale Rate (₹ / TON)', 'Opening Stock (TON)', ''], db.materials.map(function (m, i) {
       return '<tr><td><b>' + esc(m.name) + '</b></td><td>' + input('rate-' + i, m.rate, 'inputmode="decimal" style="max-width:160px" aria-label="Rate for ' + esc(m.name) + '"') + '</td><td>' + input('open-' + i, m.opening, 'inputmode="decimal" style="max-width:160px" aria-label="Opening stock for ' + esc(m.name) + '"') + '</td><td><div class="row-actions"><button class="usc-btn" type="button" data-action="del-material" data-name="' + esc(m.name) + '">Remove</button></div></td></tr>';
-    })) + '<div class="usc-card-body form-actions" style="margin:0"><button class="usc-btn usc-btn-primary" type="submit">Save Prices</button><button class="usc-btn" type="button" data-action="add-material">' + icon('plus') + 'Add Material</button></div></form>') +
+    }), '', '', 'title half+ half+ amount') + '<div class="usc-card-body form-actions" style="margin:0"><button class="usc-btn usc-btn-primary" type="submit">Save Prices</button><button class="usc-btn" type="button" data-action="add-material">' + icon('plus') + 'Add Material</button></div></form>') +
       '<p class="muted small">Bill sale (Credit) amount = Weight (TON) × this rate, as in the Excel register. Cash entries can type their own amount.</p>';
   }
 
