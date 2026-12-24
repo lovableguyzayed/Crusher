@@ -31,22 +31,64 @@
     };
   }
 
+  var stored = null;       // exact text this window last read from or wrote to storage
+  var snapshot = '';       // last good copy, used to undo a change that could not be saved
+  var damaged = null;      // unreadable saved text; while set, nothing is written over it
+  var damagedKept = false; // the unreadable text has been downloaded
+  var saveFailed = false;
   var db = load();
-  function load() {
-    try {
-      var raw = localStorage.getItem(STORE_KEY);
-      if (raw) {
-        var d = JSON.parse(raw), base = defaults();
-        Object.keys(base).forEach(function (k) { if (d[k] === undefined) d[k] = base[k]; });
-        d.settings = Object.assign(base.settings, d.settings);
-        return d;
-      }
-    } catch (e) { /* fall through to defaults */ }
-    return defaults();
+
+  // Turns saved text into data; throws if it is not a complete register.
+  function parseData(raw) {
+    var d = JSON.parse(raw), base = defaults();
+    if (!d || typeof d !== 'object' || !Array.isArray(d.entries)) throw new Error('Not a register file');
+    Object.keys(base).forEach(function (k) {
+      if (d[k] === undefined) d[k] = base[k];
+      if (Array.isArray(base[k]) && !Array.isArray(d[k])) throw new Error('Damaged list: ' + k);
+    });
+    d.settings = Object.assign(base.settings, d.settings);
+    return d;
   }
+  function load() {
+    var raw = null, d;
+    try { raw = localStorage.getItem(STORE_KEY); } catch (e) { /* storage blocked: the first save reports it */ }
+    if (raw !== null) {
+      try { d = parseData(raw); stored = raw; } catch (e) { damaged = raw; }
+    }
+    d = d || defaults();
+    snapshot = JSON.stringify(d);
+    return d;
+  }
+  // Picks up changes made in another window or tab. Call before changing db.
+  function sync() {
+    if (damaged !== null) return false;
+    var raw;
+    try { raw = localStorage.getItem(STORE_KEY); } catch (e) { return false; }
+    if (raw === null || raw === stored) return false; // storage emptied: keep our copy, the next save restores it
+    try { db = parseData(raw); } catch (e) { return false; }
+    stored = snapshot = raw;
+    return true;
+  }
+  // Returns true only when the data is really stored; otherwise the change is undone.
   function save() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); }
-    catch (e) { toast('Could not save — browser storage is full or blocked'); }
+    if (damaged !== null) return false;
+    var raw = JSON.stringify(db);
+    try {
+      localStorage.setItem(STORE_KEY, raw);
+      if (localStorage.getItem(STORE_KEY) !== raw) throw new Error('not stored');
+    } catch (e) {
+      db = parseData(snapshot); saveFailed = true;
+      toast(NOT_SAVED, 6000); // also replaces an earlier "saved" message still on screen
+      return false;
+    }
+    stored = snapshot = raw; saveFailed = false;
+    return true;
+  }
+  var NOT_SAVED = 'NOT SAVED — storage on this device is full or blocked';
+  function downloadText(text, name) {
+    var url = URL.createObjectURL(new Blob([text], { type: 'application/json' })), link = document.createElement('a');
+    link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -158,7 +200,21 @@
     return { page: TITLES[h[0]] ? h[0] : 'dashboard', arg: h[1] ? decodeURIComponent(h.slice(1).join('/')) : '' };
   }
 
+  function viewDamaged() {
+    return '<main class="recovery usc-card"><div class="usc-band">Saved data could not be read</div><div class="usc-card-body">' +
+      '<p><b>Nothing has been deleted.</b> The app has stopped so that it does not write over your old data.</p>' +
+      '<p>1. Download the damaged file and keep it safe.<br>2. Restore your last backup.</p>' +
+      '<div class="form-actions"><button class="usc-btn usc-btn-primary" data-action="save-damaged">' + icon('download') + 'Download damaged file</button>' +
+      '<button class="usc-btn" data-action="restore">' + icon('upload') + 'Restore Backup</button></div>' +
+      (damagedKept ? '<p class="small muted">No backup? You can start with an empty register. The damaged data will be removed from this device.</p><button class="usc-btn" data-action="start-empty" style="color:var(--danger)">Start with an empty register</button>' : '') +
+      '</div></main>';
+  }
+  function saveBanner() {
+    return saveFailed ? '<div class="save-banner no-print" role="alert"><div><b>' + NOT_SAVED + '.</b> Your last change was not kept. Download a backup now.</div><button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup</button></div>' : '';
+  }
+
   function render() {
+    if (damaged !== null) { document.getElementById('app').innerHTML = viewDamaged(); return; }
     var r = route();
     var views = { dashboard: viewDashboard, entry: viewEntry, sales: viewSales, stock: viewStock, parties: viewParties, party: viewParty, drivers: viewDrivers, payments: viewPayments, expenses: viewExpenses, reports: viewReports, prices: viewPrices, settings: viewSettings, challan: viewChallan };
     var active = r.page === 'party' ? 'parties' : r.page === 'challan' ? 'sales' : r.page;
@@ -182,7 +238,7 @@
           '<span class="usc-badge usc-badge-' + (shift === 'DAY' ? 'day' : 'night') + '" style="height:32px;padding:0 12px">' + icon(shift === 'DAY' ? 'sun' : 'moon', 16) + (shift === 'DAY' ? 'Day Shift' : 'Night Shift') + '</span>' +
           '<button class="icon-btn" data-action="theme" aria-label="Switch to ' + (theme === 'dark' ? 'light' : 'dark') + ' theme">' + icon(theme === 'dark' ? 'sun' : 'moon') + '</button>' +
         '</header>' +
-        '<main class="content" id="content">' + views[r.page](r.arg) + '</main>' +
+        '<main class="content" id="content">' + saveBanner() + views[r.page](r.arg) + '</main>' +
       '</div>' +
       '<nav class="tabbar" aria-label="Quick">' +
         '<a href="#dashboard"' + (active === 'dashboard' ? ' aria-current="page"' : '') + '>' + icon('home') + 'Home</a>' +
@@ -393,6 +449,9 @@
       var el = f.elements[err.field]; el.closest('.usc-field').classList.add('is-error');
       status.className = 'usc-hint danger-text'; status.textContent = err.msg; el.focus(); return;
     }
+    sync();
+    var i = state.editId ? db.entries.findIndex(function (x) { return x.id === state.editId; }) : -1;
+    if (state.editId && i < 0) { status.className = 'usc-hint danger-text'; status.textContent = 'NOT SAVED — this entry was deleted in another window'; return; }
     var rec = {
       id: state.editId || uid(), date: d.date, time: d.time, shift: d.shift === 'AUTO' ? shiftOf(d.time) : d.shift,
       token: d.token, vehicle: d.vehicle, place: d.place, party: d.party, material: d.material,
@@ -403,13 +462,12 @@
     if (!db.parties.some(function (p) { return p.name === rec.party; })) db.parties.push({ id: uid(), name: rec.party, phone: '', address: '', opening: 0 });
     if (rec.driver && !db.drivers.some(function (x) { return x.name.toUpperCase() === rec.driver.toUpperCase(); })) db.drivers.push({ id: uid(), name: rec.driver, phone: '', vehicle: rec.vehicle, transporter: '' });
     if (state.editId) {
-      var i = db.entries.findIndex(function (x) { return x.id === state.editId; });
       rec.createdAt = db.entries[i].createdAt; db.entries[i] = rec;
     } else {
       db.entries.push(rec);
       var t = parseInt(rec.token, 10); if (isFinite(t) && t >= db.nextToken) db.nextToken = t + 1;
     }
-    save();
+    if (!save()) { status.className = 'usc-hint danger-text'; status.textContent = NOT_SAVED + '. The form is still filled; download a backup from Settings.'; return; }
     var wasEdit = !!state.editId;
     state.editId = null; state.draft = null;
     toast((wasEdit ? 'Entry updated — ' : 'Entry saved — ') + rec.vehicle + ', ' + ton(rec.weight) + ' TON, ' + inr(rec.amount));
@@ -585,7 +643,7 @@
 
   function viewPrices() {
     return card('Price List (₹ per TON) & Opening Stock', '<form id="price-form">' + table(['Material', 'Sale Rate (₹ / TON)', 'Opening Stock (TON)', ''], db.materials.map(function (m, i) {
-      return '<tr><td><b>' + esc(m.name) + '</b></td><td>' + input('rate-' + i, m.rate, 'inputmode="decimal" style="max-width:160px" aria-label="Rate for ' + esc(m.name) + '"') + '</td><td>' + input('open-' + i, m.opening, 'inputmode="decimal" style="max-width:160px" aria-label="Opening stock for ' + esc(m.name) + '"') + '</td><td><div class="row-actions"><button class="usc-btn" type="button" data-action="del-material" data-i="' + i + '">Remove</button></div></td></tr>';
+      return '<tr><td><b>' + esc(m.name) + '</b></td><td>' + input('rate-' + i, m.rate, 'inputmode="decimal" style="max-width:160px" aria-label="Rate for ' + esc(m.name) + '"') + '</td><td>' + input('open-' + i, m.opening, 'inputmode="decimal" style="max-width:160px" aria-label="Opening stock for ' + esc(m.name) + '"') + '</td><td><div class="row-actions"><button class="usc-btn" type="button" data-action="del-material" data-name="' + esc(m.name) + '">Remove</button></div></td></tr>';
     })) + '<div class="usc-card-body form-actions" style="margin:0"><button class="usc-btn usc-btn-primary" type="submit">Save Prices</button><button class="usc-btn" type="button" data-action="add-material">' + icon('plus') + 'Add Material</button></div></form>') +
       '<p class="muted small">Bill sale (Credit) amount = Weight (TON) × this rate, as in the Excel register. Cash entries can type their own amount.</p>';
   }
@@ -648,15 +706,16 @@
 
   // ---------- dialogs ----------
   var dlg = document.getElementById('dialog');
-  function openDialog(title, bodyHtml, onSubmit) {
+  function openDialog(title, bodyHtml, onSubmit, doneMsg) {
     dlg.innerHTML = '<div class="usc-card-head"><h2 class="usc-card-title">' + title + '</h2><button class="icon-btn" data-close aria-label="Close">✕</button></div><form method="dialog" novalidate><div class="form-grid">' + bodyHtml + '</div><div class="usc-hint danger-text" data-err style="margin-top:8px"></div><div class="form-actions"><button class="usc-btn usc-btn-primary" type="submit">Save</button><button class="usc-btn" type="button" data-close>Cancel</button></div></form>';
     var form = dlg.querySelector('form');
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       var data = {}; Array.prototype.forEach.call(form.elements, function (el) { if (el.name) data[el.name] = el.value.trim(); });
-      var err = onSubmit(data);
+      sync();
+      var err = onSubmit(data) || (save() ? '' : NOT_SAVED);
       if (err) { dlg.querySelector('[data-err]').textContent = err; return; }
-      dlg.close(); save(); render();
+      dlg.close(); render(); if (doneMsg) toast(doneMsg(data));
     });
     dlg.querySelectorAll('[data-close]').forEach(function (b) { b.addEventListener('click', function () { dlg.close(); }); });
     dlg.showModal();
@@ -673,8 +732,7 @@
         if (!(num(d.amount) > 0)) return 'MISSING: Amount';
         if (!db.parties.some(function (p) { return p.name === d.party; })) db.parties.push({ id: uid(), name: d.party, phone: '', address: '', opening: 0 });
         db.payments.push({ id: uid(), date: d.date, party: d.party, amount: round2(num(d.amount)), mode: d.mode, remark: d.remark });
-        toast('Payment of ' + inr(num(d.amount)) + ' received from ' + d.party);
-      });
+      }, function (d) { return 'Payment of ' + inr(num(d.amount)) + ' received from ' + d.party; });
   }
   function partyDialog(id) {
     var p = db.parties.find(function (x) { return x.id === id; }) || { name: '', phone: '', address: '', opening: 0 };
@@ -683,6 +741,7 @@
       function (d) {
         var name = d.name.toUpperCase();
         if (!name) return 'MISSING: Name';
+        if (id && !(p = db.parties.find(function (x) { return x.id === id; }))) return 'This record was deleted in another window';
         if (db.parties.some(function (x) { return x.name === name && x.id !== id; })) return 'A customer with this name already exists';
         if (id) {
           if (p.name !== name) {
@@ -699,6 +758,7 @@
       field('Name', input('name', p.name)) + field('Phone', input('phone', p.phone, 'inputmode="tel"')) + field('Vehicle No.', input('vehicle', p.vehicle, 'class="usc-input usc-plate"')) + field('Transporter', input('transporter', p.transporter)),
       function (d) {
         if (!d.name) return 'MISSING: Name';
+        if (id && !(p = db.drivers.find(function (x) { return x.id === id; }))) return 'This record was deleted in another window';
         d.vehicle = d.vehicle.toUpperCase().replace(/\s+/g, '');
         if (id) Object.assign(p, d); else db.drivers.push(Object.assign({ id: uid() }, d));
       });
@@ -814,6 +874,7 @@
     return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' }).map(function (r) { return lead.concat(r); });
   }
   function importWorkbook(wb) {
+    sync();
     var added = [], year = new Date().getFullYear();
     if (wb.Sheets.COVER) { var yc = wb.Sheets.COVER.D13; if (yc && +yc.v > 2000) year = +yc.v; }
     // Rates from MASTER DATA (I:J)
@@ -870,7 +931,7 @@
       if (!db.parties.some(function (p) { return p.name === e.party; })) db.parties.push({ id: uid(), name: e.party, phone: '', address: '', opening: 0 });
       var t = parseInt(e.token, 10); if (isFinite(t) && t >= db.nextToken) db.nextToken = t + 1;
     });
-    save();
+    if (!save()) { render(); toast('Import ' + NOT_SAVED, 6000); return; }
     var noRate = fresh.filter(function (e) { return isCredit(e) && !e.amount; }).length;
     toast('Imported ' + fresh.length + ' entries' + (added.length - fresh.length ? ' (' + (added.length - fresh.length) + ' duplicates skipped)' : '') + (noRate ? ' — ' + noRate + ' bill sales have no rate yet; set rates in Price List' : ''), 6000);
     if (fresh.length) { state.salesDate = regDate(fresh[fresh.length - 1]); }
@@ -884,10 +945,11 @@
     reader.onload = function () {
       try {
         if (fileMode === 'restore') {
-          var d = JSON.parse(reader.result);
-          if (!d || !Array.isArray(d.entries)) throw new Error('Not a backup file');
+          var d = parseData(reader.result), old = damaged;
           if (!confirm('Replace all data in this browser with the backup (' + d.entries.length + ' entries)?')) return;
-          localStorage.setItem(STORE_KEY, JSON.stringify(d)); db = load(); toast('Backup restored'); render();
+          db = d; damaged = null;
+          if (save()) toast('Backup restored'); else { damaged = old; toast('Backup ' + NOT_SAVED, 6000); }
+          render();
         } else {
           if (!needXLSX()) return;
           importWorkbook(XLSX.read(new Uint8Array(reader.result), { type: 'array', cellDates: true }));
@@ -900,6 +962,7 @@
 
   // ---------- demo data ----------
   function loadDemo() {
+    sync();
     var parties = ['SHARMA CONSTRUCTION', 'MITTAL TRADERS', 'RANA BUILDCON', 'VERMA INFRA', 'SAINI TRADERS', 'ASHU', 'GANESH'];
     var rates = { '40MM': 380, '20MM': 420, '10MM': 450, 'DUST': 300, 'SAND': 520, 'GSB': 260, 'STONE DUST': 280, 'PANGI': 350, '10+20': 430 };
     db.materials.forEach(function (m) { if (!m.rate) m.rate = rates[m.name] || 400; if (!m.opening) m.opening = 800; });
@@ -922,10 +985,18 @@
       db.expenses.push({ id: uid(), date: d, category: 'Diesel', amount: Math.round(8000 + rnd() * 6000), mode: 'Cash', note: 'Loader + crusher' });
       if (day % 4 === 1) db.expenses.push({ id: uid(), date: d, category: 'Wages / Labour', amount: 18000, mode: 'Cash', note: 'Weekly wages' });
     }
-    save(); toast('Demo data loaded'); render();
+    if (save()) toast('Demo data loaded'); render();
   }
 
   // ---------- events ----------
+  function removeRow(list, id) { sync(); db[list] = db[list].filter(function (x) { return x.id !== id; }); save(); render(); }
+  // Fields the person changed; untouched ones must not write old values over another window's change.
+  function changed(el) { return !!el && el.value !== el.defaultValue; }
+  window.addEventListener('storage', function (ev) {
+    if (ev.key !== STORE_KEY || !sync()) return;
+    // do not redraw under someone who is typing; their save picks the new data up
+    if (!dlg.open && ['entry', 'prices', 'settings'].indexOf(route().page) < 0) render();
+  });
   document.addEventListener('click', function (ev) {
     var t = ev.target.closest('[data-action]'); if (!t) return;
     var a = t.getAttribute('data-action'), id = t.getAttribute('data-id');
@@ -935,15 +1006,16 @@
       case 'close-nav': appEl.classList.remove('nav-open'); break;
       case 'theme': setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); render(); break;
       case 'reset-entry': var wasEdit = !!state.editId; state.draft = null; state.editId = null; if (wasEdit) location.hash = '#entry'; else render(); break;
-      case 'del-entry': if (confirm('Delete this entry?')) { db.entries = db.entries.filter(function (x) { return x.id !== id; }); save(); render(); } break;
-      case 'del-production': db.production = db.production.filter(function (x) { return x.id !== id; }); save(); render(); break;
-      case 'del-payment': if (confirm('Delete this payment?')) { db.payments = db.payments.filter(function (x) { return x.id !== id; }); save(); render(); } break;
-      case 'del-expense': if (confirm('Delete this expense?')) { db.expenses = db.expenses.filter(function (x) { return x.id !== id; }); save(); render(); } break;
-      case 'del-driver': if (confirm('Delete this driver?')) { db.drivers = db.drivers.filter(function (x) { return x.id !== id; }); save(); render(); } break;
+      case 'del-entry': if (confirm('Delete this entry?')) removeRow('entries', id); break;
+      case 'del-production': removeRow('production', id); break;
+      case 'del-payment': if (confirm('Delete this payment?')) removeRow('payments', id); break;
+      case 'del-expense': if (confirm('Delete this expense?')) removeRow('expenses', id); break;
+      case 'del-driver': if (confirm('Delete this driver?')) removeRow('drivers', id); break;
       case 'del-material':
-        var m = db.materials[+t.getAttribute('data-i')];
+        var m = db.materials.find(function (x) { return x.name === t.getAttribute('data-name'); });
+        if (!m) { render(); break; }
         if (db.entries.some(function (e) { return e.material === m.name; })) { toast(m.name + ' has sales entries and cannot be removed'); break; }
-        if (confirm('Remove ' + m.name + '?')) { db.materials.splice(+t.getAttribute('data-i'), 1); save(); render(); } break;
+        if (confirm('Remove ' + m.name + '?')) { sync(); db.materials = db.materials.filter(function (x) { return x.name !== m.name; }); save(); render(); } break;
       case 'add-material': materialDialog(); break;
       case 'add-production': productionDialog(); break;
       case 'add-expense': expenseDialog(); break;
@@ -968,11 +1040,12 @@
       case 'import': fileMode = 'import'; fileInput.accept = '.xlsx,.xls,.csv'; fileInput.click(); break;
       case 'restore': fileMode = 'restore'; fileInput.accept = '.json'; fileInput.click(); break;
       case 'backup':
-        var blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' }), url = URL.createObjectURL(blob), link = document.createElement('a');
-        link.href = url; link.download = 'StoneCrusher_Backup_' + today() + '.json'; document.body.appendChild(link); link.click(); link.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        sync(); downloadText(JSON.stringify(db, null, 1), 'StoneCrusher_Backup_' + today() + '.json');
         toast('Backup downloaded'); break;
       case 'demo': if (db.entries.length && !confirm('Add demo entries on top of your existing data?')) break; loadDemo(); break;
-      case 'wipe': if (confirm('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && confirm('This cannot be undone. Delete everything?')) { db = defaults(); save(); toast('All data deleted'); render(); } break;
+      case 'wipe': if (confirm('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && confirm('This cannot be undone. Delete everything?')) { db = defaults(); if (save()) toast('All data deleted'); render(); } break;
+      case 'save-damaged': downloadText(damaged, 'StoneCrusher_Damaged_' + today() + '.json'); damagedKept = true; render(); break;
+      case 'start-empty': if (confirm('Start with an empty register? The damaged data will be removed from this device.')) { var bad = damaged; damaged = null; db = defaults(); if (!save()) damaged = bad; render(); } break;
     }
   });
   document.addEventListener('change', function (ev) {
@@ -996,17 +1069,25 @@
     if (f.id === 'entry-form') { ev.preventDefault(); saveEntry(f); }
     if (f.id === 'price-form') {
       ev.preventDefault();
-      db.materials.forEach(function (m, i) { m.rate = num(f.elements['rate-' + i].value); m.opening = num(f.elements['open-' + i].value); });
+      var edits = {};
+      f.querySelectorAll('[data-name]').forEach(function (b, i) { edits[b.getAttribute('data-name')] = [f.elements['rate-' + i], f.elements['open-' + i]]; });
+      sync();
+      db.materials.forEach(function (m) {
+        var el = edits[m.name] || [];
+        if (changed(el[0])) m.rate = num(el[0].value);
+        if (changed(el[1])) m.opening = num(el[1].value);
+      });
       // bill sales saved (or imported) before a rate existed get priced now, like the Excel register's formula
       var priced = 0;
       db.entries.forEach(function (e) { var r = rateOf(e.material); if (isCredit(e) && !e.amount && r) { e.rate = r; e.amount = round2(e.weight * r); priced++; } });
-      save(); toast('Prices saved' + (priced ? ' — ' + priced + ' unpriced bill sales updated' : '')); render();
+      if (save()) toast('Prices saved' + (priced ? ' — ' + priced + ' unpriced bill sales updated' : '')); render();
     }
     if (f.id === 'settings-form') {
       ev.preventDefault();
-      ['company', 'tagline', 'address', 'gstin', 'phone', 'user'].forEach(function (k) { db.settings[k] = f.elements[k].value.trim(); });
-      db.nextToken = Math.max(1, parseInt(f.elements.nextToken.value, 10) || db.nextToken);
-      save(); toast('Settings saved'); render();
+      sync();
+      ['company', 'tagline', 'address', 'gstin', 'phone', 'user'].forEach(function (k) { if (changed(f.elements[k])) db.settings[k] = f.elements[k].value.trim(); });
+      if (changed(f.elements.nextToken)) db.nextToken = Math.max(1, parseInt(f.elements.nextToken.value, 10) || db.nextToken);
+      if (save()) toast('Settings saved'); render();
     }
   });
 
