@@ -290,7 +290,19 @@
     var paid = sum(db.payments.filter(function (x) { return x.party === name; }), function (x) { return x.amount; });
     return { billed: billed, paid: paid, balance: billed - paid, cashSales: sum(sales.filter(function (e) { return !isCredit(e); }), function (e) { return e.amount; }), trips: sales.length, qty: sum(sales, function (e) { return e.weight; }) };
   }
-  function totalOutstanding() { return db.parties.reduce(function (a, p) { return a + Math.max(0, partyLedger(p.name).balance); }, 0); }
+  // What customers owe us, and what they have paid ahead. Kept apart: one party's advance does not reduce another's debt.
+  function dues() {
+    var bal = {}, out = { due: 0, advance: 0 };
+    db.parties.forEach(function (p) { bal[p.name] = num(p.opening); });
+    db.entries.forEach(function (e) { if (isCredit(e) && e.party in bal) bal[e.party] += num(e.amount); });
+    db.payments.forEach(function (x) { if (x.party in bal) bal[x.party] -= num(x.amount); });
+    Object.keys(bal).forEach(function (k) { var b = round2(bal[k]); if (b > 0) out.due += b; else out.advance -= b; });
+    return out;
+  }
+  function dueStat(caption) { var d = dues(); return stat('doc', 'Outstanding', money(d.due), d.advance ? 'Advance with us ' + U.formatINRShort(d.advance) : caption, true); }
+  function balanceText(b) { return b < -0.005 ? inr(-b) + ' advance' : inr(b); }
+  // Notes in the drawer; everything else (GPay, UPI, bank, cheque) is in an account.
+  function isCash(x) { return x.mode === 'Cash'; }
   function stockOf(material) {
     var m = db.materials.find(function (x) { return x.name === material; }) || { opening: 0 };
     var inward = sum(db.production.filter(function (x) { return x.material === material; }), function (x) { return x.qty; });
@@ -629,7 +641,7 @@
         stat('truck', 'Total Vehicles', es.length, cap) +
         stat('stack', 'Total Quantity', ton(qty) + ' <span class="small">TON</span>', cap) +
         stat('rupee', 'Total Sales', money(sales), cap) +
-        stat('doc', 'Outstanding', money(totalOutstanding()), 'Pending', true) +
+        dueStat('Pending') +
       '</div>' +
       '<a class="usc-btn usc-btn-primary tiles-cta" href="#entry" style="justify-content:center;text-decoration:none">' + icon('plus') + 'New Vehicle Entry</a>' +
       '<div class="tiles">' + [['entry', 'Vehicle Entry', 'truck'], ['stock', 'Stock', 'stack'], ['parties', 'Customers', 'users'], ['payments', 'Payments', 'wallet'], ['expenses', 'Expenses', 'receipt'], ['reports', 'Reports', 'report']].map(function (x) {
@@ -917,10 +929,12 @@
   function viewParties() {
     var list = db.parties.map(function (p) { return { p: p, l: partyLedger(p.name) }; }).sort(function (a, b) { return b.l.balance - a.l.balance; });
     var tot = list.reduce(function (a, x) { a[0] += x.l.billed; a[1] += x.l.paid; a[2] += x.l.balance; return a; }, [0, 0, 0]);
-    return card('Customer Ledger', table(['Customer', 'Phone', '#Trips', '#Qty (TON)', '#Billed (₹)', '#Paid (₹)', '#Balance (₹)', ''], list.map(function (x) {
-      return '<tr><td><a href="#party/' + encodeURIComponent(x.p.name) + '"><b>' + esc(x.p.name) + '</b></a></td><td>' + esc(x.p.phone) + '</td><td class="num">' + x.l.trips + '</td><td class="num">' + ton(x.l.qty) + '</td><td class="num">' + inr(x.l.billed) + '</td><td class="num">' + inr(x.l.paid) + '</td><td class="num ' + (x.l.balance > 0.5 ? 'danger-text' : '') + '">' + inr(x.l.balance) + '</td>' +
+    var d = dues();
+    return '<div class="kpis">' + stat('doc', 'Outstanding', money(d.due), 'To receive', true) + stat('wallet', 'Advance', money(d.advance), 'Paid ahead by customers') + '</div>' +
+      card('Customer Ledger', table(['Customer', 'Phone', '#Trips', '#Qty (TON)', '#Billed (₹)', '#Paid (₹)', '#Balance (₹)', ''], list.map(function (x) {
+      return '<tr><td><a href="#party/' + encodeURIComponent(x.p.name) + '"><b>' + esc(x.p.name) + '</b></a></td><td>' + esc(x.p.phone) + '</td><td class="num">' + x.l.trips + '</td><td class="num">' + ton(x.l.qty) + '</td><td class="num">' + inr(x.l.billed) + '</td><td class="num">' + inr(x.l.paid) + '</td><td class="num ' + (x.l.balance > 0.5 ? 'danger-text' : '') + '">' + balanceText(x.l.balance) + '</td>' +
         '<td><div class="row-actions"><button class="usc-btn" data-action="receive" data-party="' + esc(x.p.name) + '">Receive</button><button class="usc-btn" data-action="edit-party" data-id="' + x.p.id + '">Edit</button></div></td></tr>';
-    }), '<tr><td colspan="4">Total</td><td class="num">' + inr(tot[0]) + '</td><td class="num">' + inr(tot[1]) + '</td><td class="num">' + inr(tot[2]) + '</td><td></td></tr>'),
+    }), '<tr><td colspan="4">Total (outstanding − advance)</td><td class="num">' + inr(tot[0]) + '</td><td class="num">' + inr(tot[1]) + '</td><td class="num">' + balanceText(tot[2]) + '</td><td></td></tr>'),
       (db.parties.length > 1 ? '<button class="usc-btn usc-btn-sm" data-action="merge-party">Merge Duplicates</button>' : '') + '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="edit-party">' + icon('plus', 16) + 'Add Customer</button>') +
       '<p class="muted small">Billed = opening balance + Credit (Bill Sale) entries. Cash, GPay and UPI sales are paid on the spot and do not add to the balance.</p>';
   }
@@ -944,7 +958,7 @@
       return '<tr><td>' + fmtDate(r.date) + '</td><td>' + esc(r.text) + '</td><td class="num">' + (r.debit ? inr(r.debit) : '') + '</td><td class="num">' + (r.credit ? inr(r.credit) : '') + '</td><td class="num">' + inr(bal) + '</td><td>' + (r.id ? '<div class="row-actions"><a class="usc-btn" href="#challan/' + r.id + '">Challan</a></div>' : '') + '</td></tr>';
     });
     return '<div class="toolbar no-print"><a class="usc-btn" href="#parties">‹ All customers</a><button class="usc-btn usc-btn-primary" data-action="receive" data-party="' + esc(name) + '">' + icon('plus') + 'Receive Payment</button>' + (db.parties.length > 1 ? '<button class="usc-btn" data-action="merge-party" data-party="' + esc(name) + '">Merge</button>' : '') + '<button class="usc-btn" data-action="export-party" data-party="' + esc(name) + '">' + icon('download') + 'Export Excel</button><button class="usc-btn" data-action="print">' + icon('print') + 'Print</button></div>' +
-      '<div class="kpis">' + stat('users', 'Customer', esc(name), esc(p.phone || 'No phone')) + stat('rupee', 'Total Billed', money(l.billed), 'Credit sales') + stat('wallet', 'Paid', money(l.paid), 'Payments received') + stat('doc', 'Balance', money(l.balance), l.balance > 0.5 ? 'Pending' : 'Settled', l.balance > 0.5) + '</div>' +
+      '<div class="kpis">' + stat('users', 'Customer', esc(name), esc(p.phone || 'No phone')) + stat('rupee', 'Total Billed', money(l.billed), 'Credit sales') + stat('wallet', 'Paid', money(l.paid), 'Payments received') + stat('doc', l.balance < -0.5 ? 'Advance' : 'Balance', money(Math.abs(l.balance)), l.balance > 0.5 ? 'Pending' : l.balance < -0.5 ? 'Paid ahead' : 'Settled', l.balance > 0.5) + '</div>' +
       card('Ledger — ' + esc(name), table(['Date', 'Particulars', '#Debit (₹)', '#Credit (₹)', '#Balance (₹)', ''], body, '<tr><td colspan="2">Closing balance</td><td class="num">' + inr(l.billed) + '</td><td class="num">' + inr(l.paid) + '</td><td class="num">' + inr(l.balance) + '</td><td></td></tr>', 'No transactions yet.'));
   }
 
@@ -959,7 +973,7 @@
   function viewPayments() {
     var list = db.payments.slice().sort(function (a, b) { return b.date.localeCompare(a.date); });
     var month = today().slice(0, 7), mt = sum(list.filter(function (x) { return x.date.slice(0, 7) === month; }), function (x) { return x.amount; });
-    return '<div class="kpis">' + stat('wallet', 'Received this month', money(mt), 'Payments') + stat('doc', 'Outstanding', money(totalOutstanding()), 'All customers', true) + '</div>' +
+    return '<div class="kpis">' + stat('wallet', 'Received this month', money(mt), 'Payments') + dueStat('All customers') + '</div>' +
       card('Payments Received', table(['Date', 'Customer', 'Mode', '#Amount (₹)', 'Remark', ''], list.map(function (x) {
         return '<tr><td>' + fmtDate(x.date) + '</td><td><a href="#party/' + encodeURIComponent(x.party) + '">' + esc(x.party) + '</a></td><td>' + modeBadge(x.mode) + '</td><td class="num">' + inr(x.amount) + '</td><td>' + esc(x.remark) + '</td><td><div class="row-actions"><button class="usc-btn" data-action="del-payment" data-id="' + x.id + '">Delete</button></div></td></tr>';
       }), '', 'No payments recorded yet.'), '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="receive">' + icon('plus', 16) + 'Receive Payment</button>');
@@ -989,7 +1003,11 @@
       daily.push({ date: dd, qty: sum(es.filter(function (e) { return regDate(e) === dd; }), function (e) { return e.weight; }), sales: sum(es.filter(function (e) { return regDate(e) === dd; }), function (e) { return e.amount; }), trips: es.filter(function (e) { return regDate(e) === dd; }).length });
       d = addDays(d, 1);
     }
+    var amt = function (e) { return e.amount; }, split = function (list) { var c = sum(list.filter(isCash), amt); return { cash: c, online: sum(list, amt) - c }; };
+    var got = split(es.filter(function (e) { return !isCredit(e); })), paid = split(pay), spent = split(ex);
     return {
+      got: got, paid: paid, spent: spent,
+      net: { cash: got.cash + paid.cash - spent.cash, online: got.online + paid.online - spent.online },
       es: es, ex: ex, pay: pay, daily: daily,
       qty: sum(es, function (e) { return e.weight; }), sales: sum(es, function (e) { return e.amount; }),
       credit: sum(es.filter(isCredit), function (e) { return e.amount; }), cash: sum(es.filter(function (e) { return !isCredit(e); }), function (e) { return e.amount; }),
@@ -1020,16 +1038,20 @@
         '<button class="usc-btn usc-btn-primary" data-action="export-report">' + icon('download') + 'Export Excel</button><button class="usc-btn" data-action="print">' + icon('print') + 'Print / PDF</button>' +
       '</div>' +
       '<h2 class="usc-card-title">Sales Report · ' + fmtDate(f) + (f !== t ? ' to ' + fmtDate(t) : '') + '</h2>' +
-      '<div class="kpis">' + stat('truck', 'Total Vehicles', r.es.length, 'Trips') + stat('stack', 'Total Quantity', ton(r.qty) + ' <span class="small">TON</span>', 'Dispatched') + stat('rupee', 'Total Sales', money(r.sales), 'Bill ' + U.formatINRShort(r.credit) + ' · Cash ' + U.formatINRShort(r.cash)) + stat('receipt', 'Expenses', money(r.expenses), 'Net ' + inr(r.cash + r.received - r.expenses), r.expenses > r.cash + r.received) + '</div>' +
+      '<div class="kpis">' + stat('truck', 'Total Vehicles', r.es.length, 'Trips') + stat('stack', 'Total Quantity', ton(r.qty) + ' <span class="small">TON</span>', 'Dispatched') + stat('rupee', 'Total Sales', money(r.sales), 'Bill ' + U.formatINRShort(r.credit) + ' · Paid now ' + U.formatINRShort(r.cash)) + stat('receipt', 'Expenses', money(r.expenses), 'Net ' + inr(r.cash + r.received - r.expenses), r.expenses > r.cash + r.received) + '</div>' +
+      card('Cash and Online', table(['', '#Cash (₹)', '#Online / Bank (₹)'], [['Sales paid at once', r.got, 1], ['Payments received', r.paid, 1], ['Expenses', r.spent, -1]].map(function (x) {
+        return '<tr><td>' + x[0] + '</td><td class="num">' + inr(x[2] * x[1].cash || 0) + '</td><td class="num">' + inr(x[2] * x[1].online || 0) + '</td></tr>';
+      }), '<tr><td>Net for these days</td><td class="num">' + inr(r.net.cash) + '</td><td class="num">' + inr(r.net.online) + '</td></tr>')) +
+      '<p class="muted small">Match the Cash column with the drawer: money already in it at the start of these days + this net. GPay, UPI, PhonePe, Paytm, bank and cheque are under Online / Bank.</p>' +
       '<div class="grid two">' +
         card('Material-wise Sales', table(['Material', '#Qty (TON)', '#Amount (₹)'], mats.map(function (m) { return '<tr><td>' + esc(m) + '</td><td class="num">' + ton(r.byMatQty[m]) + '</td><td class="num">' + inr(r.byMatAmt[m]) + '</td></tr>'; }), '', 'No sales in this period.')) +
         card(r.daily.length > 1 ? 'Daily Sales (₹)' : 'Shift-wise Quantity (TON)', r.daily.length > 1 ? '<div class="usc-card-body">' + lineChart(r.daily.map(function (x) { return shortDay(x.date); }), r.daily.map(function (x) { return x.sales; }), 'Daily sales') + '</div>' : '<div class="usc-card-body">' + meters(r.byShift.DAY || r.byShift.NIGHT ? { 'Day Shift': r.byShift.DAY || 0, 'Night Shift': r.byShift.NIGHT || 0 } : {}, 'TON') + '</div>') +
       '</div>' +
       '<div class="grid two">' +
         card('Party-wise Sales', table(['Party', '#Qty (TON)', '#Amount (₹)'], parties.map(function (p) { return '<tr><td>' + esc(p) + '</td><td class="num">' + ton(r.byPartyQty[p]) + '</td><td class="num">' + inr(r.byPartyAmt[p]) + '</td></tr>'; }), '', 'No sales in this period.')) +
-        card('Collection Summary', table(['Item', '#Amount (₹)'], [
-          ['Bill Sale (Credit)', r.credit], ['Cash / GPay / UPI sales', r.cash]].concat(Object.keys(r.byMode).filter(function (k) { return k !== 'Credit'; }).map(function (k) { return ['&nbsp;&nbsp;· ' + esc(k), r.byMode[k]]; }))
-          .concat([['Payments received (old dues)', r.received], ['Dala', r.dala], ['Expenses', -r.expenses], ['Net cash in hand', r.cash + r.received - r.expenses]]).map(function (x) {
+        card('Sales by Payment Type', table(['Item', '#Amount (₹)'], [
+          ['Bill Sale (Credit)', r.credit], ['Paid at once', r.cash]].concat(Object.keys(r.byMode).filter(function (k) { return k !== 'Credit'; }).map(function (k) { return ['&nbsp;&nbsp;· ' + esc(k), r.byMode[k]]; }))
+          .concat([['Total sales', r.sales], ['Dala (not in the amounts above)', r.dala]]).map(function (x) {
             return '<tr><td>' + x[0] + '</td><td class="num">' + inr(x[1]) + '</td></tr>';
           }))) +
       '</div>' +
@@ -1265,7 +1287,7 @@
   function exportReport() {
     if (!needXLSX()) return;
     var r = reportData(state.reportFrom, state.reportTo), wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, sheet([['Sales Report', fmtDate(state.reportFrom) + ' to ' + fmtDate(state.reportTo)], [], ['Total Vehicles', r.es.length], ['Total Quantity (TON)', round2(r.qty)], ['Total Sales', r.sales], ['Bill Sale (Credit)', r.credit], ['Cash / GPay / UPI', r.cash], ['Payments received', r.received], ['Dala', r.dala], ['Expenses', r.expenses], ['Net cash in hand', r.cash + r.received - r.expenses]], [26, 24]), 'Summary');
+    XLSX.utils.book_append_sheet(wb, sheet([['Sales Report', fmtDate(state.reportFrom) + ' to ' + fmtDate(state.reportTo)], [], ['Total Vehicles', r.es.length], ['Total Quantity (TON)', round2(r.qty)], ['Total Sales', r.sales], ['Bill Sale (Credit)', r.credit], ['Paid at once', r.cash], ['Dala', r.dala], [], ['', 'Cash', 'Online / Bank'], ['Sales paid at once', r.got.cash, r.got.online], ['Payments received', r.paid.cash, r.paid.online], ['Expenses', -r.spent.cash, -r.spent.online], ['Net for these days', r.net.cash, r.net.online]], [26, 24, 18]), 'Summary');
     XLSX.utils.book_append_sheet(wb, sheet([['Material', 'Qty (TON)', 'Amount']].concat(Object.keys(r.byMatQty).map(function (k) { return [k, round2(r.byMatQty[k]), r.byMatAmt[k]]; }))), 'Material-wise');
     XLSX.utils.book_append_sheet(wb, sheet([['Party', 'Qty (TON)', 'Amount']].concat(Object.keys(r.byPartyQty).map(function (k) { return [k, round2(r.byPartyQty[k]), r.byPartyAmt[k]]; }))), 'Party-wise');
     XLSX.utils.book_append_sheet(wb, sheet([['Date', 'Trips', 'Qty (TON)', 'Sales']].concat(r.daily.map(function (x) { return [fmtDate(x.date), x.trips, round2(x.qty), x.sales]; }))), 'Daily');
@@ -1309,6 +1331,9 @@
     if (/bank|neft|rtgs|imps/.test(s)) return 'Bank Transfer';
     if (/g ?pay|google/.test(s)) return 'GPay';
     if (/phone/.test(s)) return 'PhonePe';
+    if (/paytm/.test(s)) return 'Paytm';
+    if (/upi|online/.test(s)) return 'UPI';
+    if (/cheque|check/.test(s)) return 'Bank Transfer';
     return 'Cash';
   }
 

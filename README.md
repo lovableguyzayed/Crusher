@@ -16,7 +16,7 @@ It works on a phone at the weighbridge and on a laptop in the office. There is n
 | **Drivers / Transporters** | Keeps the driver list with each driver's trip count. Drivers are added automatically from entries, and a known vehicle number fills in its driver. |
 | **Payments** | Records money received against a party's dues. |
 | **Expenses** | Records diesel, wages, repairs and other costs, with a monthly total by category. |
-| **Reports** | Covers today, the last 7 days, this month, last month or any date range. Shows material-wise, party-wise, collection summary (net cash in hand) and day-by-day figures. Exports a multi-sheet Excel file and prints to PDF. |
+| **Reports** | Covers today, the last 7 days, this month, last month or any date range. Shows material-wise, party-wise, cash and online money separately and day-by-day figures. Exports a multi-sheet Excel file and prints to PDF. |
 | **PDF Challan** | A print-ready cash or credit challan with the amount in words and signature lines. Use *Print → Save as PDF*. |
 | **Excel Import / Export** | Imports your existing monthly register: daily sheets named `01-Aug`, `02-Aug`… plus rates from `MASTER DATA`. It can also import a simple one-row-per-vehicle sheet (download the template from Settings). Duplicates are skipped. Exports all data, a single day, a report or a party ledger. |
 | **Price List** | Sets the sale rate (₹/TON) and opening stock for each material, and lets you add new materials. Saving rates also prices any bill sales that were saved or imported without a rate. |
