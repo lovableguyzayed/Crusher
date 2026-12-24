@@ -1,0 +1,32 @@
+rules_version = '2';
+// Who may read and write on the server. Paste this into Firebase → Firestore Database → Rules,
+// after putting the Malik's User UID (Authentication → Users) in owner() below.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owner() { return 'PASTE_MALIK_UID_HERE'; }
+
+    function signedIn() { return request.auth != null; }
+    function memberPath(uid) { return /databases/$(database)/documents/members/$(uid); }
+    function isMember() { return signedIn() && exists(memberPath(request.auth.uid)) && get(memberPath(request.auth.uid)).data.active == true; }
+    function isMalik() { return isMember() && get(memberPath(request.auth.uid)).data.role == 'malik'; }
+    function validMember(d) {
+      return d.keys().hasOnly(['name', 'login', 'role', 'active', 'addedAt']) && d.keys().hasAll(['name', 'login', 'role', 'active'])
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 60
+        && d.login is string && d.login.size() <= 120
+        && d.role in ['malik', 'munshi'] && d.active is bool;
+    }
+
+    match /members/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isMalik());
+      allow list: if isMalik();
+      // the owner is added by their own first login; after that a Malik adds everyone else
+      allow create: if signedIn() && validMember(request.resource.data)
+        && ((uid == owner() && request.auth.uid == uid && request.resource.data.role == 'malik' && request.resource.data.active == true) || isMalik());
+      // nobody can change their own rights, and nobody can lock out the owner
+      allow update: if isMalik() && uid != request.auth.uid && uid != owner() && validMember(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}

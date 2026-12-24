@@ -10,7 +10,7 @@
   var THEME_KEY = 'usc-theme';
   var DRAFT_KEY = 'usc-draft-v1';   // the unfinished new entry, apart from the register itself
   var BACKUP_KEY = 'usc-backup-v1'; // when the last backup was taken
-  var U = window.USC, S = window.USCStore;
+  var U = window.USC, S = window.USCStore, C = window.USCCloud;
 
   // ---------- data ----------
   function defaults() {
@@ -163,7 +163,7 @@
     }).catch(function () { return false; });
   }
   function tellOthers() { try { localStorage.setItem(PING_KEY, Date.now() + '-' + Math.random()); } catch (e) { /* they also look when they come to the front */ } }
-  function info() { return { who: db.settings.user, dev: device }; }
+  function info() { return { who: userName(), dev: device }; }
 
   // Stores what changed in db. Resolves true only when it is really stored; otherwise the change is undone.
   function save() {
@@ -376,6 +376,61 @@
   function readSmall(key) { try { return JSON.parse(localStorage.getItem(key)) || null; } catch (e) { return null; } }
   function writeSmall(key, v) { try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* only a convenience copy */ } }
 
+  // ---------- login and rights ----------
+  function userName() { return C.enabled && C.session() ? C.session().name : db.settings.user; }
+  // Without a Firebase project there is no login and everyone may do everything, as before.
+  function isMalik() { return !C.enabled || !!(C.session() && C.session().role === 'malik'); }
+  function mayEdit(e) { return isMalik() || regDate(e) === currentRegDate(); }
+  var MALIK_ONLY = ['del-entry', 'del-production', 'del-payment', 'del-expense', 'del-driver', 'del-material', 'add-material', 'merge-party', 'restore', 'import', 'demo', 'wipe', 'add-login', 'login-active'];
+  function mayDo(action, id) { return isMalik() || (MALIK_ONLY.indexOf(action) < 0 && !(action === 'edit-party' && id)); }
+  var loginNote = '';
+  function viewLogin() {
+    return '<main class="recovery usc-card"><div class="usc-band">' + esc(db.settings.company) + '</div><form id="login-form" class="usc-card-body" novalidate>' +
+      (loginNote ? '<p class="danger-text" style="margin-top:0">' + esc(loginNote) + '</p>' : '') +
+      '<div class="usc-stack" style="padding:0">' + field('Email or ID', input('login', '', 'autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"')) +
+      field('Password', input('password', '', 'type="password" autocomplete="current-password"')) +
+      '<label class="small"><input type="checkbox" data-show-password> Show password</label></div>' +
+      '<div class="usc-hint danger-text" data-err role="alert" style="margin-top:8px"></div>' +
+      '<div class="form-actions"><button class="usc-btn usc-btn-primary" type="submit">Log in</button></div>' +
+      '<p class="small muted">Internet is needed only for the first login on this phone. Forgot the password? A munshi should ask the Malik. The Malik can write their email above and <button type="button" class="link-btn" data-action="forgot">get a reset email</button>.</p></form></main>';
+  }
+  // The reason a person was sent back to the login screen is shown there.
+  function checkRights() {
+    if (!C.enabled || !C.session()) return;
+    var before = C.session().role + C.session().name;
+    C.recheck().then(function (why) {
+      if (why) { loginNote = why; if (dlg.open) dlg.close(); render(); return; }
+      var now = C.session(); if (now && now.role + now.name !== before && !dlg.open) render();
+    });
+  }
+  function accountCard() {
+    if (!C.enabled) return '';
+    var me = C.session();
+    if (isMalik()) setTimeout(loadMembers, 0);
+    return card('Login', '<div class="usc-card-body"><p style="margin-top:0"><b>' + esc(me.name) + '</b> · ' + (me.role === 'malik' ? 'Malik' : 'Munshi') + ' <span class="muted">(' + esc(me.login) + ')</span></p><button class="usc-btn" data-action="sign-out">Log out</button></div>' +
+      (isMalik() ? '<div id="members"><div class="empty">Loading the people list…</div></div>' : ''), isMalik() ? '<button class="usc-btn usc-btn-sm usc-btn-primary" data-action="add-login">' + icon('plus', 16) + 'Add Person</button>' : '');
+  }
+  function loadMembers() {
+    C.members().then(function (list) {
+      var box = document.getElementById('members'), me = C.session(); if (!box || !me) return;
+      box.innerHTML = table(['Person', ''], list.map(function (m) {
+        return '<tr><td><b>' + esc(m.name) + '</b> · ' + (m.role === 'malik' ? 'Malik' : 'Munshi') + (m.active ? '' : ' · <span class="danger-text">Stopped</span>') + '<br><span class="muted small" style="overflow-wrap:anywhere;white-space:normal">' + esc(m.login) + '</span></td><td><div class="row-actions">' +
+          (m.uid === me.uid ? '' : '<button class="usc-btn" data-action="login-active" data-id="' + esc(m.uid) + '" data-on="' + (m.active ? '' : '1') + '" data-name="' + esc(m.name) + '">' + (m.active ? 'Stop login' : 'Allow again') + '</button>') + '</div></td></tr>';
+      }));
+    }, function (e) { var box = document.getElementById('members'); if (box) box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
+  }
+  function loginDialog() {
+    openDialog('Add Person', field('Name', input('name', ''), 'full') + field('ID for login (e.g. ramesh)', input('login', '', 'autocapitalize="none" autocomplete="off" spellcheck="false"')) + field('Password (6 or more)', input('password', '', 'autocomplete="off" autocapitalize="none"')) +
+      field('Work', select('role', [['munshi', 'Munshi — enters, cannot delete'], ['malik', 'Malik — can do everything']], 'munshi'), 'full'),
+      function (d) {
+        d.login = d.login.toLowerCase();
+        if (!d.name) return 'MISSING: Name';
+        if (!/^[a-z0-9._-]{3,30}$/.test(d.login) && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.login)) return 'ID must be 3 or more English letters or numbers, without spaces';
+        if (d.password.length < 6) return 'Password must have at least 6 letters or numbers';
+        return C.addMember(d, d.password);
+      }, function (d) { return d.name + ' can now log in with ID ' + d.login; });
+  }
+
   // ---------- backup reminder and storage ----------
   function recordCount(d) { return [d.entries, d.payments, d.expenses, d.production, d.parties].map(function (x) { return x.length; }).join('/'); }
   function markBackup() { writeSmall(BACKUP_KEY, { at: new Date().toISOString(), count: recordCount(db) }); }
@@ -437,6 +492,8 @@
     if (damaged !== null) { document.getElementById('app').innerHTML = viewDamaged(); return; }
     if (openError) { document.getElementById('app').innerHTML = viewOpenError(); return; }
     if (!loaded) { document.getElementById('app').innerHTML = '<main class="recovery empty">Opening the register…</main>'; return; }
+    if (C.enabled && !C.session()) { document.getElementById('app').innerHTML = viewLogin(); return; }
+    document.documentElement.setAttribute('data-role', isMalik() ? 'malik' : 'munshi');
     var r = route();
     var views = { dashboard: viewDashboard, entry: viewEntry, sales: viewSales, stock: viewStock, parties: viewParties, party: viewParty, drivers: viewDrivers, payments: viewPayments, expenses: viewExpenses, reports: viewReports, prices: viewPrices, settings: viewSettings, challan: viewChallan };
     var active = r.page === 'party' ? 'parties' : r.page === 'challan' ? 'sales' : r.page;
@@ -448,7 +505,7 @@
         '<nav class="usc-nav">' + NAV.map(function (n) {
           return '<a class="usc-nav-item" href="#' + n[0] + '"' + (active === n[0] ? ' aria-current="page"' : '') + '>' + icon(n[2]) + n[1] + '</a>';
         }).join('') + '</nav>' +
-        '<div class="sidebar-foot">' + icon('user', 28) + '<div><b>' + esc(db.settings.user) + '</b><span class="muted small">' + esc(db.settings.company) + '</span></div></div>' +
+        '<div class="sidebar-foot">' + icon('user', 28) + '<div><b>' + esc(userName()) + '</b><span class="muted small">' + esc(C.enabled ? (isMalik() ? 'Malik' : 'Munshi') : db.settings.company) + '</span></div></div>' +
       '</aside>' +
       '<div class="scrim" data-action="close-nav"></div>' +
       '<div class="main">' +
@@ -618,6 +675,7 @@
     var e = state.draft;
     if (arg) {
       var found = db.entries.find(function (x) { return x.id === arg; });
+      if (found && !mayEdit(found)) return '<div class="empty">Only the Malik can change an entry of an earlier day. <a href="#sales">Back to the register</a></div>';
       if (found && state.editId !== arg) { if (!state.editId) state.parked = state.draft; state.editId = arg; e = state.draft = draftFromEntry(found); }
     } else if (state.editId) { endEdit(); e = state.draft; }
     if (!e) e = state.draft = blankEntry();
@@ -760,6 +818,7 @@
     var d = readEntryForm(f);
     f.querySelectorAll('.usc-field').forEach(function (x) { x.classList.remove('is-error'); });
     var err = validateEntry(d), status = document.getElementById('entry-status');
+    if (state.editId) { var was = db.entries.find(function (x) { return x.id === state.editId; }); if (was && !mayEdit(was)) err = { field: 'date', msg: 'Only the Malik can change an entry of an earlier day' }; }
     if (err) {
       var el = f.elements[err.field]; if (el.closest('.more-fields')) openMore(); el.closest('.usc-field').classList.add('is-error');
       status.className = 'usc-hint danger-text'; status.textContent = err.msg; el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'center' }); return;
@@ -811,7 +870,7 @@
         table(['S.No', 'Time', 'Token', 'Vehicle No.', 'Place', 'Party', 'Material', '#Weight (TON)', '#Royalty', g[1] === 'Credit' ? '#Dala (₹)' : 'Mode', '#Amount (₹)', ''], rows.map(function (e, i) {
           return '<tr><td>' + (i + 1) + '</td><td>' + esc(e.time) + '</td><td class="usc-plate">' + esc(e.token) + '</td><td class="usc-plate">' + esc(e.vehicle) + '</td><td>' + esc(e.place) + '</td><td>' + esc(e.party) + '</td><td>' + esc(e.material) + '</td><td class="num">' + ton(e.weight) + '</td><td class="num">' + ton(e.royalty) + '</td>' +
             (g[1] === 'Credit' ? '<td class="num">' + inr(e.dala) + '</td>' : '<td>' + modeBadge(e.mode) + '</td>') + '<td class="num">' + inr(e.amount) + '</td>' +
-            '<td><div class="row-actions"><a class="usc-btn" href="#challan/' + e.id + '">Challan</a><a class="usc-btn" href="#entry/' + e.id + '">Edit</a><button class="usc-btn" data-action="del-entry" data-id="' + e.id + '">Delete</button></div></td></tr>';
+            '<td><div class="row-actions"><a class="usc-btn" href="#challan/' + e.id + '">Challan</a>' + (mayEdit(e) ? '<a class="usc-btn" href="#entry/' + e.id + '">Edit</a>' : '') + '<button class="usc-btn" data-action="del-entry" data-id="' + e.id + '">Delete</button></div></td></tr>';
         }), '<tr><td colspan="7">Total</td><td class="num">' + ton(sum(rows, function (e) { return e.weight; })) + '</td><td class="num">' + ton(sum(rows, function (e) { return e.royalty; })) + '</td><td class="num">' + (g[1] === 'Credit' ? inr(sum(rows, function (e) { return e.dala; })) : '') + '</td><td class="num">' + inr(sum(rows, function (e) { return e.amount; })) + '</td><td></td></tr>') + '</section>';
     }).join('');
     var pay = by(es, function (e) { return e.mode; }, function (e) { return e.amount; });
@@ -988,11 +1047,11 @@
   function viewSettings() {
     var s = db.settings;
     return '<div class="grid two" style="align-items:start">' +
-      card('Company Details', '<form id="settings-form" class="usc-card-body"><div class="form-grid">' +
+      accountCard() + (!isMalik() ? '' : card('Company Details', '<form id="settings-form" class="usc-card-body"><div class="form-grid">' +
         field('Company Name', input('company', s.company), 'full') + field('Tagline', input('tagline', s.tagline), 'full') +
         field('Address', input('address', s.address), 'full') + field('GSTIN', input('gstin', s.gstin)) + field('Phone', input('phone', s.phone)) +
-        field('Signed-in name', input('user', s.user)) + field('Next Token No.', input('nextToken', db.nextToken, 'inputmode="numeric"')) +
-        '</div><div class="form-actions"><button class="usc-btn usc-btn-primary" type="submit">Save Settings</button></div></form>') +
+        (C.enabled ? '' : field('Signed-in name', input('user', s.user))) + field('Next Token No.', input('nextToken', db.nextToken, 'inputmode="numeric"')) +
+        '</div><div class="form-actions"><button class="usc-btn usc-btn-primary" type="submit">Save Settings</button></div></form>')) +
       card('Excel Import / Export', '<div class="usc-card-body usc-stack" style="padding:16px">' +
         '<p class="small" style="margin:0">Import your existing register: the daily-sheet workbook (sheets named <b>01-Aug</b>, <b>02-Aug</b>…) or a simple sheet with one row per vehicle. Use the template for the simple format.</p>' +
         '<button class="usc-btn usc-btn-primary" data-action="import">' + icon('upload') + 'Import Excel</button>' +
@@ -1058,6 +1117,7 @@
         if (!dlg.contains(form) || !dlg.open) return;
         var wrong = ['amount', 'qty', 'rate', 'opening'].find(function (k) { return data[k] && !isNumber(k === 'opening' ? data[k].replace(/^-/, '') : data[k]); });
         var err = (data.date === '' ? 'MISSING: Date' : wrong ? '"' + data[wrong] + '" is not a correct number' : '') || onSubmit(data);
+        if (err && err.then) return err.then(function () { dlg.close(); render(); toast(doneMsg(data), 6000); }, function (e) { show(e.message); });
         if (err) { show(err); return; }
         return save().then(function (ok) {
           if (!ok) { show(NOT_SAVED); return; }
@@ -1384,6 +1444,7 @@
       if (state.editId) state.parked = null; else { state.draft = null; if (route().page === 'entry') render(); }
     }
     if (ev.key === PING_KEY) catchUp();
+    if (ev.key === 'usc-session-v1') { C.reread(); if (dlg.open) dlg.close(); render(); }
   });
   function catchUp() {
     sync().then(function (news) {
@@ -1393,12 +1454,13 @@
       if (!dlg.open && ['entry', 'prices', 'settings'].indexOf(route().page) < 0) render();
     });
   }
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) catchUp(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { catchUp(); checkRights(); } });
   window.addEventListener('pageshow', function (ev) { if (ev.persisted) catchUp(); });
   document.addEventListener('click', function (ev) {
     var t = ev.target.closest('[data-action]'); if (!t) return;
     var a = t.getAttribute('data-action'), id = t.getAttribute('data-id');
     var appEl = document.getElementById('app');
+    if (!mayDo(a, id)) { toast('Only the Malik can do this'); return; }
     switch (a) {
       case 'open-nav': appEl.classList.add('nav-open'); break;
       case 'close-nav': appEl.classList.remove('nav-open'); break;
@@ -1453,6 +1515,17 @@
       case 'wipe': if (confirm('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && confirm('This cannot be undone. Delete everything?')) replaceAll(defaults()).then(function (ok) { if (ok) { writeSmall(DRAFT_KEY, null); dropOldCopy(); state.draft = state.parked = null; state.restored = ''; toast('All data deleted'); } render(); }); break;
       case 'save-damaged': downloadText(damaged, 'StoneCrusher_Damaged_' + today() + '.json'); damagedKept = true; render(); break;
       case 'start-empty': if (confirm('Start with an empty register? The damaged data will be removed from this device.')) replaceAll(defaults()).then(function (ok) { if (ok) dropOldCopy(); render(); }); break;
+      case 'sign-out': if (confirm('Log out from this phone? The register stays saved on it.')) { C.signOut(); loginNote = ''; render(); } break;
+      case 'add-login': loginDialog(); break;
+      case 'login-active':
+        var on = !!t.getAttribute('data-on');
+        if (on || confirm('Stop the login of ' + t.getAttribute('data-name') + '?')) { t.disabled = true; C.setActive(id, on).then(function () { toast(on ? 'Login allowed again' : 'Login stopped'); loadMembers(); }, function (e) { t.disabled = false; toast(e.message, 6000); }); }
+        break;
+      case 'forgot':
+        var lf = document.getElementById('login-form'), le = lf.querySelector('[data-err]'), mail = lf.elements.login.value.trim();
+        if (mail.indexOf('@') < 0) { le.textContent = 'Write your email above first'; break; }
+        C.resetPassword(mail).then(function () { le.textContent = 'If this email is registered, a reset email has been sent.'; }, function (e) { le.textContent = e.code === 'EMAIL_NOT_FOUND' ? 'If this email is registered, a reset email has been sent.' : e.message; });
+        break;
       case 'old-copy': downloadText(localStorage.getItem(STORE_KEY), 'StoneCrusher_BeforeUpdate.json'); break;
       case 'retry-open': location.reload(); break;
       case 'no-store':
@@ -1462,6 +1535,7 @@
     }
   });
   document.addEventListener('change', function (ev) {
+    if (ev.target.hasAttribute && ev.target.hasAttribute('data-show-password')) { ev.target.closest('form').elements.password.type = ev.target.checked ? 'text' : 'password'; return; }
     var b = ev.target.getAttribute && ev.target.getAttribute('data-bind');
     if (b) { state[b] = ev.target.value; if (b.indexOf('report') === 0) state.reportRange = ''; if (b === 'reportFrom' && state.reportTo < state.reportFrom) state.reportTo = state.reportFrom; if (b === 'reportTo' && state.reportFrom > state.reportTo) state.reportFrom = state.reportTo; render(); return; }
     if (ev.target.form && ev.target.form.id === 'entry-form') {
@@ -1487,6 +1561,16 @@
   });
   document.addEventListener('submit', function (ev) {
     var f = ev.target;
+    if (f.id === 'login-form') {
+      ev.preventDefault();
+      var btn = f.querySelector('[type=submit]'), out = f.querySelector('[data-err]');
+      if (btn.disabled) return;
+      if (!f.elements.login.value.trim() || !f.elements.password.value) { out.textContent = 'Write your ID and password'; return; }
+      btn.disabled = true; btn.textContent = 'Checking…'; out.textContent = '';
+      C.signIn(f.elements.login.value, f.elements.password.value).then(function () { loginNote = ''; location.hash = '#dashboard'; render(); }, function (e) { btn.disabled = false; btn.textContent = 'Log in'; out.textContent = e.message; });
+      return;
+    }
+    if ((f.id === 'price-form' || f.id === 'settings-form') && !isMalik()) { ev.preventDefault(); toast('Only the Malik can do this'); return; }
     if (f.id === 'entry-form') { ev.preventDefault(); saveEntry(f); }
     if (f.id === 'price-form') {
       ev.preventDefault();
@@ -1509,7 +1593,7 @@
     if (f.id === 'settings-form') {
       ev.preventDefault();
       sync().then(function () {
-      ['company', 'tagline', 'address', 'gstin', 'phone', 'user'].forEach(function (k) { if (changed(f.elements[k])) db.settings[k] = f.elements[k].value.trim(); });
+      ['company', 'tagline', 'address', 'gstin', 'phone', 'user'].forEach(function (k) { if (f.elements[k] && changed(f.elements[k])) db.settings[k] = f.elements[k].value.trim(); });
       if (changed(f.elements.nextToken)) db.nextToken = Math.max(1, parseInt(f.elements.nextToken.value, 10) || db.nextToken);
       return save().then(function (ok) { if (ok) toast('Settings saved'); render(); });
       });
@@ -1517,7 +1601,8 @@
   });
 
   function afterRender(r) {
-    if (r.page === 'entry') updateEntryHints();
+    if (r.page === 'entry' && document.getElementById('entry-form')) updateEntryHints();
+    if (r.page === 'prices' && !isMalik()) document.querySelectorAll('#price-form input').forEach(function (x) { x.readOnly = true; });
     window.scrollTo(0, 0);
   }
 
@@ -1536,7 +1621,9 @@
   device = (readSmall(DEVICE_KEY) || {}).id || uid(); writeSmall(DEVICE_KEY, { id: device });
   window.addEventListener('hashchange', render);
   render();
-  openRegister().then(measureStorage).catch(function (e) { openError = (e && (e.message || e.name)) || 'Unknown error'; }).then(function () { if (loaded) { restoreDraft(); state.salesDate = currentRegDate(); } render(); });
+  openRegister().then(measureStorage).catch(function (e) { openError = (e && (e.message || e.name)) || 'Unknown error'; }).then(function () { if (loaded) { restoreDraft(); state.salesDate = currentRegDate(); } render(); checkRights(); });
+  window.addEventListener('online', checkRights);
+  setInterval(checkRights, 10 * 60 * 1000);
   // keep the shift badge honest across 7 AM / 7 PM
   setInterval(function () { var f = document.getElementById('entry-form'); if (f && ['date', 'time'].indexOf((document.activeElement || {}).name) < 0) refreshClock(f); }, 20 * 1000);
   setInterval(function () { var b = document.querySelector('.topbar .usc-badge'); if (b && !document.querySelector('dialog[open]') && route().page === 'dashboard') render(); }, 5 * 60 * 1000);

@@ -32,6 +32,16 @@ It works on a phone at the weighbridge and on a laptop in the office. There is n
 
 All records are saved in the browser you use (IndexedDB database `usc-register`, see `js/store.js`). Nothing is uploaded. Every save also logs what the record was before, when it changed and under which signed-in name. A register from an earlier version (`localStorage`, key `usc-data-v1`) is copied over and checked the first time the app opens; the old copy is left in place. Each phone or laptop keeps its own copy, so use **Settings → Download Backup** regularly and **Restore Backup** to move data between devices.
 
+## Login (optional)
+
+With `js/config.js` empty there is no login. To turn it on:
+
+1. In the [Firebase console](https://console.firebase.google.com) create a project, enable **Authentication → Email/Password**, and create a **Firestore** database in production mode.
+2. In **Authentication → Users** add the Malik and copy the *User UID*. Put it in `owner()` in `firestore.rules`, then paste the rules into **Firestore → Rules** and publish. Do not commit the UID.
+3. Add a web app in **Project settings** and copy `apiKey` and `projectId` into `js/config.js`.
+
+The Malik adds everyone else in the app: **Settings → Add Person**. A munshi can enter and correct the current day, but cannot delete, change rates, merge customers or edit earlier days. Login does not move any register data yet; that comes with syncing.
+
 ## Files
 
 ```
@@ -40,6 +50,9 @@ css/tokens.css          design tokens (dark navy + orange; light theme for print
 css/components.css      design-system components (usc-* classes)
 css/app.css             layout, phone/laptop responsive rules, print/challan styles
 js/usc.js               shared helpers: ₹ formatting, shift detection, master lists
+js/config.js            which Firebase project to use; empty = this device only, no login
+js/cloud.js             login and rights (Malik / Munshi)
+firestore.rules         the same rights, enforced on the server; paste into the Firebase console
 js/store.js             storage: one record per item, a log of every change, all-or-nothing saves
 js/app.js               the app (views, ledger maths, Excel import/export, challan)
 js/vendor/xlsx.full.min.js  SheetJS 0.18.5 (Apache-2.0), bundled so Excel works offline
