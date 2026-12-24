@@ -96,6 +96,8 @@ dialog form { padding: var(--space-4); }
 /* Save problems */
 .save-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 2px solid var(--danger); border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); }
 .save-banner div { flex: 1 1 220px; }
+.save-banner.is-note { border-width: 1px; border-color: var(--orange); background: var(--orange-soft); color: var(--ink); }
+.restored { margin: 0 0 var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--orange-soft); font-size: 14px; }
 .recovery { grid-column: 1 / -1; align-self: start; max-width: 560px; width: calc(100% - 32px); margin: var(--space-8) auto; }
 .recovery .usc-btn { flex: 1 1 100%; height: auto; min-height: 44px; }
 

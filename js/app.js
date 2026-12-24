@@ -6,6 +6,9 @@
 
   var STORE_KEY = 'usc-data-v1';
   var THEME_KEY = 'usc-theme';
+  var DRAFT_KEY = 'usc-draft-v1';   // the unfinished new entry, apart from the register itself
+  var BACKUP_KEY = 'usc-backup-v1'; // when the last backup was taken
+  var STORAGE_LIMIT = 5 * 1024 * 1024; // characters a browser normally allows one site
   var U = window.USC;
 
   // ---------- data ----------
@@ -252,6 +255,55 @@
       (damagedKept ? '<p class="small muted">No backup? You can start with an empty register. The damaged data will be removed from this device.</p><button class="usc-btn" data-action="start-empty" style="color:var(--danger)">Start with an empty register</button>' : '') +
       '</div></main>';
   }
+  function readSmall(key) { try { return JSON.parse(localStorage.getItem(key)) || null; } catch (e) { return null; } }
+  function writeSmall(key, v) { try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* only a convenience copy */ } }
+
+  // ---------- backup reminder and storage ----------
+  function recordCount(d) { return [d.entries, d.payments, d.expenses, d.production, d.parties].map(function (x) { return x.length; }).join('/'); }
+  function markBackup() { writeSmall(BACKUP_KEY, { at: new Date().toISOString(), count: recordCount(db) }); }
+  function backupState() {
+    var b = readSmall(BACKUP_KEY), at = b && b.at ? new Date(b.at) : null;
+    var fresh = at ? db.entries.filter(function (e) { return (e.createdAt || '') > b.at; }).length : db.entries.length;
+    return { at: at, fresh: fresh, changed: at ? fresh > 0 || b.count !== recordCount(db) : fresh > 0, days: at ? Math.round((parseDate(today()) - parseDate(isoDate(at))) / 864e5) : null, later: b && b.later === today() };
+  }
+  function backupLine() {
+    var b = backupState();
+    if (!b.at) return 'No backup taken on this device yet.';
+    return 'Last backup: ' + fmtDate(isoDate(b.at)) + ', ' + pad(b.at.getHours()) + ':' + pad(b.at.getMinutes()) + (b.fresh ? ' · ' + b.fresh + (b.fresh === 1 ? ' new entry' : ' new entries') + ' since then' : b.changed ? ' · changes since then' : ' · nothing new since then');
+  }
+  function storageUsed() {
+    var n = 0;
+    try { for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); n += k.length + localStorage.getItem(k).length; } } catch (e) { return 0; }
+    return n / STORAGE_LIMIT;
+  }
+  function entriesLeft(used) {
+    var each = db.entries.length ? JSON.stringify(db.entries.slice(-100)).length / Math.min(100, db.entries.length) : 330;
+    return Math.max(0, Math.floor((1 - used) * STORAGE_LIMIT / each / 100) * 100);
+  }
+  function reminders() {
+    var out = '', b = backupState(), used = storageUsed(), btn = '<button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup</button>';
+    if (used >= 0.8) out += '<div class="save-banner no-print" role="alert"><div><b>Storage is ' + Math.min(100, Math.floor(used * 100)) + '% full.</b> About ' + entriesLeft(used) + ' more entries will fit on this device. Take a backup now.</div>' + btn + '</div>';
+    else if (b.changed && !b.later && (b.at ? b.days >= 1 : b.fresh >= 10)) {
+      out += '<div class="save-banner ' + (b.at && b.days < 3 ? 'is-note ' : '') + 'no-print"><div><b>' + (b.at ? 'Last backup was ' + b.days + (b.days === 1 ? ' day' : ' days') + ' ago.' : 'No backup yet.') + '</b> ' + (b.fresh ? b.fresh + (b.fresh === 1 ? ' entry is' : ' entries are') + ' only on this device.' : 'Newer changes are only on this device.') + '</div>' + btn + '<button class="usc-btn" data-action="backup-later">Later</button></div>';
+    }
+    return out;
+  }
+
+  // ---------- unfinished entry ----------
+  function hasTyping(d) { return ['vehicle', 'party', 'weight', 'amount', 'royalty', 'dala', 'driver', 'remarks'].some(function (k) { return d[k]; }); }
+  function keepDraft() {
+    if (state.editId || !state.draft) return;
+    state.restoredAsIs = false;
+    if (hasTyping(state.draft)) writeSmall(DRAFT_KEY, { at: new Date().toISOString(), draft: state.draft }); else dropDraft(state.draft);
+  }
+  // Another window may hold its own unfinished entry; only this one is removed.
+  function dropDraft(d) { var k = readSmall(DRAFT_KEY); if (d && k && k.draft && k.draft.did === d.did) writeSmall(DRAFT_KEY, null); }
+  function restoreDraft() {
+    var k = readSmall(DRAFT_KEY);
+    if (!k || !k.draft || typeof k.draft !== 'object') return;
+    state.draft = Object.assign(blankEntry(), k.draft); state.restored = k.at; state.restoredAsIs = true;
+  }
+
   function saveBanner() {
     return saveFailed ? '<div class="save-banner no-print" role="alert"><div><b>' + NOT_SAVED + '.</b> Your last change was not kept. Download a backup now.</div><button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup</button></div>' : '';
   }
@@ -281,7 +333,7 @@
           '<span class="usc-badge usc-badge-' + (shift === 'DAY' ? 'day' : 'night') + '" style="height:32px;padding:0 12px">' + icon(shift === 'DAY' ? 'sun' : 'moon', 16) + (shift === 'DAY' ? 'Day Shift' : 'Night Shift') + '</span>' +
           '<button class="icon-btn" data-action="theme" aria-label="Switch to ' + (theme === 'dark' ? 'light' : 'dark') + ' theme">' + icon(theme === 'dark' ? 'sun' : 'moon') + '</button>' +
         '</header>' +
-        '<main class="content" id="content">' + saveBanner() + views[r.page](r.arg) + '</main>' +
+        '<main class="content" id="content">' + saveBanner() + (r.page === 'dashboard' && !saveFailed ? reminders() : '') + views[r.page](r.arg) + '</main>' +
       '</div>' +
       '<nav class="tabbar" aria-label="Quick">' +
         '<a href="#dashboard"' + (active === 'dashboard' ? ' aria-current="page"' : '') + '>' + icon('home') + 'Home</a>' +
@@ -410,7 +462,7 @@
 
   function blankEntry() {
     var t = nowTime();
-    return { date: today(), time: t, shift: 'AUTO', token: db.nextToken, vehicle: '', place: 'LOCAL', party: '', material: db.materials[0] ? db.materials[0].name : '', weight: '', royalty: '', mode: 'Cash', rate: '', dala: '', amount: '', driver: '', remarks: '' };
+    return { did: uid(), date: today(), time: t, shift: 'AUTO', token: db.nextToken, vehicle: '', place: 'LOCAL', party: '', material: db.materials[0] ? db.materials[0].name : '', weight: '', royalty: '', mode: 'Cash', rate: '', dala: '', amount: '', driver: '', remarks: '' };
   }
 
   // Draft flags: timeSet / rateSet / tokenSet are true once the person has typed their own value.
@@ -431,13 +483,16 @@
     return moved;
   }
 
+  // Leaves editing and brings back the new entry that was being typed before it.
+  function endEdit() { state.editId = null; state.draft = state.parked || null; state.parked = null; }
+
   function viewEntry(arg) {
     state.warned = '';
     var e = state.draft;
     if (arg) {
       var found = db.entries.find(function (x) { return x.id === arg; });
-      if (found && state.editId !== arg) { state.editId = arg; e = state.draft = draftFromEntry(found); }
-    } else if (state.editId) { state.editId = null; e = state.draft = null; }
+      if (found && state.editId !== arg) { if (!state.editId) state.parked = state.draft; state.editId = arg; e = state.draft = draftFromEntry(found); }
+    } else if (state.editId) { endEdit(); e = state.draft; }
     if (!e) e = state.draft = blankEntry();
     if (!e.tokenSet) e.token = db.nextToken;
     followClock(e);
@@ -447,6 +502,7 @@
     var todays = db.entries.filter(function (x) { return regDate(x) === reg; }).sort(function (a, b) { return byDateTime(b, a); }).slice(0, 8);
     var form =
       '<form id="entry-form" class="usc-card-body" novalidate>' +
+        (!state.editId && state.restored ? '<p class="restored">Unfinished entry brought back, typed ' + fmtDate(isoDate(new Date(state.restored))) + ' at ' + pad(new Date(state.restored).getHours()) + ':' + pad(new Date(state.restored).getMinutes()) + '. Check it and save, or press Reset.</p>' : '') +
         '<div class="form-grid">' +
           field('Vehicle Number *', input('vehicle', e.vehicle, 'class="usc-input usc-plate" list="dl-vehicles" autocomplete="off" required placeholder="UK07CA1234"'), 'req full-phone') +
           field('Party / Customer *', input('party', e.party, 'list="dl-parties" autocomplete="off" required'), 'req full-phone') +
@@ -601,7 +657,8 @@
     }
     if (!save()) { status.className = 'usc-hint danger-text'; status.textContent = NOT_SAVED + '. The form is still filled; download a backup from Settings.'; return; }
     var wasEdit = !!state.editId;
-    state.editId = null; state.draft = null;
+    if (wasEdit) endEdit(); else { dropDraft(state.draft); state.draft = null; state.restored = ''; }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () { /* optional */ }); // ask the browser not to clear our data when space is low
     toast((wasEdit ? 'Entry updated — ' : 'Entry saved — ') + rec.vehicle + ', ' + ton(rec.weight) + ' TON, ' + inr(rec.amount) + (newParty ? '. New customer added: ' + rec.party : ''), newParty ? 5000 : 0);
     if (wasEdit) location.hash = '#sales'; else render();
   }
@@ -805,6 +862,7 @@
         '<button class="usc-btn" data-action="export-all">' + icon('excel') + 'Export Current Data</button>' +
         '<hr style="border:0;border-top:1px solid var(--line);width:100%">' +
         '<p class="small muted" style="margin:0">Data is stored in this browser only. Download a backup to move it to another phone or laptop.</p>' +
+        '<p class="small" style="margin:0"><b id="backup-line">' + backupLine() + '</b><br><span class="muted">Storage used: ' + (storageUsed() * 100).toFixed(1) + '% · room for about ' + entriesLeft(storageUsed()).toLocaleString('en-IN') + ' more entries</span></p>' +
         '<button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup (.json)</button>' +
         '<button class="usc-btn" data-action="restore">' + icon('upload') + 'Restore Backup</button>' +
         '<button class="usc-btn" data-action="demo">Load Demo Data</button>' +
@@ -917,7 +975,7 @@
         b.opening = round2(num(b.opening) + num(a.opening)); b.phone = b.phone || a.phone; b.address = b.address || a.address;
         db.parties = db.parties.filter(function (x) { return x !== a; });
       }, function (d) {
-        if (state.draft && state.draft.party === d.from) state.draft.party = d.into;
+        [state.draft, state.parked].forEach(function (x) { if (x && x.party === d.from) x.party = d.into; });
         if (route().page === 'party') location.hash = '#party/' + encodeURIComponent(d.into);
         return d.from + ' merged into ' + d.into;
       });
@@ -1128,7 +1186,7 @@
           var d = parseData(reader.result), old = damaged;
           if (!confirm('Replace all data in this browser with the backup (' + d.entries.length + ' entries)?')) return;
           db = d; damaged = null;
-          if (save()) toast('Backup restored'); else { damaged = old; toast('Backup ' + NOT_SAVED, 6000); }
+          if (save()) { markBackup(); toast('Backup restored'); } else { damaged = old; toast('Backup ' + NOT_SAVED, 6000); }
           render();
         } else {
           if (!needXLSX()) return;
@@ -1173,6 +1231,10 @@
   // Fields the person changed; untouched ones must not write old values over another window's change.
   function changed(el) { return !!el && el.value !== el.defaultValue; }
   window.addEventListener('storage', function (ev) {
+    if (ev.key === DRAFT_KEY && !ev.newValue && state.restoredAsIs) { // the same unfinished entry was saved or cleared in another window
+      state.restored = ''; state.restoredAsIs = false;
+      if (state.editId) state.parked = null; else { state.draft = null; if (route().page === 'entry') render(); }
+    }
     if (ev.key !== STORE_KEY || !sync()) return;
     var ef = document.getElementById('entry-form'); if (ef) refreshToken(ef);
     // do not redraw under someone who is typing; their save picks the new data up
@@ -1186,7 +1248,7 @@
       case 'open-nav': appEl.classList.add('nav-open'); break;
       case 'close-nav': appEl.classList.remove('nav-open'); break;
       case 'theme': setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); render(); break;
-      case 'reset-entry': var wasEdit = !!state.editId; state.draft = null; state.editId = null; if (wasEdit) location.hash = '#entry'; else render(); break;
+      case 'reset-entry': var wasEdit = !!state.editId; if (wasEdit) endEdit(); else { dropDraft(state.draft); state.draft = null; state.restored = ''; } if (wasEdit) location.hash = '#entry'; else render(); break;
       case 'del-entry': if (confirm('Delete this entry?')) removeRow('entries', id); break;
       case 'del-production': removeRow('production', id); break;
       case 'del-payment': if (confirm('Delete this payment?')) removeRow('payments', id); break;
@@ -1225,9 +1287,13 @@
       case 'restore': fileMode = 'restore'; fileInput.accept = '.json'; fileInput.click(); break;
       case 'backup':
         sync(); downloadText(JSON.stringify(db, null, 1), 'StoneCrusher_Backup_' + today() + '.json');
-        toast('Backup downloaded'); break;
+        markBackup(); toast('Backup file made. Check it is in Downloads, then send a copy to WhatsApp or Drive.', 6000);
+        var bl = document.getElementById('backup-line'); if (bl) bl.textContent = backupLine();
+        if (route().page === 'dashboard') render();
+        break;
+      case 'backup-later': writeSmall(BACKUP_KEY, Object.assign(readSmall(BACKUP_KEY) || {}, { later: today() })); render(); break;
       case 'demo': if (db.entries.length && !confirm('Add demo entries on top of your existing data?')) break; loadDemo(); break;
-      case 'wipe': if (confirm('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && confirm('This cannot be undone. Delete everything?')) { db = defaults(); if (save()) toast('All data deleted'); render(); } break;
+      case 'wipe': if (confirm('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && confirm('This cannot be undone. Delete everything?')) { db = defaults(); if (save()) { writeSmall(DRAFT_KEY, null); state.draft = state.parked = null; state.restored = ''; toast('All data deleted'); } render(); } break;
       case 'save-damaged': downloadText(damaged, 'StoneCrusher_Damaged_' + today() + '.json'); damagedKept = true; render(); break;
       case 'start-empty': if (confirm('Start with an empty register? The damaged data will be removed from this device.')) { var bad = damaged; damaged = null; db = defaults(); if (!save()) damaged = bad; render(); } break;
     }
@@ -1238,8 +1304,8 @@
     if (ev.target.form && ev.target.form.id === 'entry-form') {
       touched(ev.target);
       if (ev.target.name === 'material') { state.draft.rateSet = false; ev.target.form.elements.rate.value = rateOf(ev.target.value) || ''; }
-      if (ev.target.name === 'date') { updateEntryHints(); var y = window.scrollY; render(); window.scrollTo(0, y); return; }
-      updateEntryHints();
+      if (ev.target.name === 'date') { updateEntryHints(); keepDraft(); var y = window.scrollY; render(); window.scrollTo(0, y); return; }
+      updateEntryHints(); keepDraft();
     }
   });
   function touched(el) {
@@ -1253,7 +1319,7 @@
       touched(ev.target);
       if (ev.target.name === 'vehicle') { var known = db.drivers.find(function (d) { return d.vehicle === ev.target.value.toUpperCase().replace(/\s+/g, ''); }); if (known && !ev.target.form.elements.driver.value) ev.target.form.elements.driver.value = known.name; }
       var fld = ev.target.closest('.usc-field'); if (fld) fld.classList.remove('is-error');
-      updateEntryHints();
+      updateEntryHints(); keepDraft();
     }
   });
   document.addEventListener('submit', function (ev) {
@@ -1302,6 +1368,7 @@
   }
 
   try { var saved = localStorage.getItem(THEME_KEY); if (saved) document.documentElement.setAttribute('data-theme', saved); } catch (e) { /* ignore */ }
+  restoreDraft();
   window.addEventListener('hashchange', render);
   render();
   // keep the shift badge honest across 7 AM / 7 PM
