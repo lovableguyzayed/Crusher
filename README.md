@@ -27,7 +27,7 @@ It works on a phone at the weighbridge and on a laptop in the office. There is n
 
 - **Laptop:** double-click `index.html`, or serve the folder (`python3 -m http.server`) and open `http://localhost:8000`.
 - **Phone:** host the folder on any static host (GitHub Pages: *Settings → Pages → Deploy from branch*) and open the link. In the browser menu, use *Add to Home screen*.
-- **Try it:** Settings → *Load Demo Data*.
+- **Try it:** Settings → *Load Demo Data* (only in an empty register). *Remove Demo Data* takes out exactly what it added.
 
 ## Your data
 

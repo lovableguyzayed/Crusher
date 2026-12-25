@@ -434,7 +434,7 @@
   // Without a Firebase project there is no login and everyone may do everything, as before.
   function isMalik() { return !C.enabled || !!(C.session() && C.session().role === 'malik'); }
   function mayEdit(e) { return isMalik() || regDate(e) === currentRegDate(); }
-  var MALIK_ONLY = ['del-entry', 'del-production', 'del-payment', 'del-expense', 'del-driver', 'del-material', 'add-material', 'merge-party', 'restore', 'import', 'demo', 'wipe', 'add-login', 'login-active', 'bring-back'];
+  var MALIK_ONLY = ['del-entry', 'del-production', 'del-payment', 'del-expense', 'del-driver', 'del-material', 'add-material', 'merge-party', 'restore', 'import', 'demo', 'undemo', 'wipe', 'add-login', 'login-active', 'bring-back'];
   function mayDo(action, id) { return isMalik() || (MALIK_ONLY.indexOf(action) < 0 && !(action === 'edit-party' && id)); }
   var loginNote = '';
   function viewLogin() {
@@ -518,6 +518,7 @@
     else if (b.changed && !b.later && (b.at ? b.days >= 1 : b.fresh >= 10)) {
       out += '<div class="save-banner ' + (b.at && b.days < 3 ? 'is-note ' : '') + 'no-print"><div><b>' + (b.at ? 'Last backup was ' + b.days + (b.days === 1 ? ' day' : ' days') + ' ago.' : 'No backup yet.') + '</b> ' + (b.fresh ? b.fresh + (b.fresh === 1 ? ' entry is' : ' entries are') + ' only on this device.' : 'Newer changes are only on this device.') + '</div>' + btn + '<button class="usc-btn" data-action="backup-later">Later</button></div>';
     }
+    if (hasDemo()) out += '<div class="save-banner is-note no-print"><div><b>Demo data is in this register.</b> ' + (hasReal() ? 'Totals are mixed with your own entries.' : 'Remove it before real work.') + '</div>' + (isMalik() ? '<button class="usc-btn" data-action="undemo">Remove Demo Data</button>' : '') + '</div>';
     return out;
   }
 
@@ -628,7 +629,9 @@
   function datalist(id, list) { return '<datalist id="' + id + '">' + list.map(function (v) { return '<option value="' + esc(v) + '">'; }).join('') + '</datalist>'; }
 
   // ---------- charts ----------
+  function isEmpty(vals) { return !vals.some(function (v) { return v; }); }
   function barChart(labels, a, b, opts) {
+    if (isEmpty(a) && isEmpty(b)) return '<div class="empty">Nothing to show for these days yet.</div>';
     var W = 560, H = 230, L = 44, B = 24, T = 10, max = Math.max.apply(null, a.concat(b).concat([1]));
     var step = niceStep(max), top = Math.ceil(max / step) * step, n = labels.length, gw = (W - L - 8) / n, bw = Math.min(18, gw / 3);
     var y = function (v) { return T + (H - T - B) * (1 - v / top); };
@@ -640,9 +643,10 @@
       g += '<rect class="bar-b" x="' + (cx + 1) + '" y="' + y(b[i]) + '" width="' + bw + '" height="' + (H - B - y(b[i])) + '" rx="2"><title>' + opts.b + ' ' + lab + ': ' + ton(b[i]) + '</title></rect>';
       g += '<text x="' + cx + '" y="' + (H - 6) + '" text-anchor="middle">' + lab + '</text>';
     });
-    return '<div class="legend" style="padding:12px 16px 0"><span><i style="background:var(--blue)"></i>' + opts.a + '</span><span><i style="background:var(--orange)"></i>' + opts.b + '</span></div><svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + opts.a + ' vs ' + opts.b + '">' + g + '</svg>';
+    return '<div class="legend" style="padding:12px 16px 0">' + (isEmpty(a) ? '' : '<span><i style="background:var(--blue)"></i>' + opts.a + '</span>') + '<span><i style="background:var(--orange)"></i>' + opts.b + '</span></div><svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + opts.a + ' vs ' + opts.b + '">' + g + '</svg>';
   }
   function lineChart(labels, vals, label) {
+    if (isEmpty(vals)) return '<div class="empty">Nothing to show for these days yet.</div>';
     var W = 560, H = 200, L = 52, B = 24, T = 10, max = Math.max.apply(null, vals.concat([1]));
     var step = niceStep(max), top = Math.ceil(max / step) * step, n = labels.length;
     var x = function (i) { return L + (n === 1 ? (W - L) / 2 : (W - L - 12) * i / (n - 1)); };
@@ -1240,7 +1244,7 @@
         '<button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup (.json)</button>' +
         (hasOldCopy() ? '<button class="usc-btn" data-action="old-copy">' + icon('download') + 'Download copy from before the update</button>' : '') +
         '<button class="usc-btn" data-action="restore">' + icon('upload') + 'Restore Backup</button>' +
-        '<button class="usc-btn" data-action="demo">Load Demo Data</button>' +
+        (hasDemo() ? '<button class="usc-btn" data-action="undemo">Remove Demo Data</button>' : hasReal() ? '' : '<button class="usc-btn" data-action="demo">Load Demo Data</button>') +
         '<button class="usc-btn" data-action="wipe" style="color:var(--danger)">Delete All Data</button>' +
       '</div>') + '</div>';
   }
@@ -1619,13 +1623,21 @@
   });
 
   // ---------- demo data ----------
+  // Demo items have their own kind of id, so they can be told apart from real ones and removed again.
+  function demoId() { return 'demo-' + uid(); }
+  function isDemo(x) { return String(x.id).indexOf('demo-') === 0; }
+  function hasDemo() { return ['entries', 'production', 'payments', 'expenses'].some(function (c) { return db[c].some(isDemo); }); }
+  function hasReal() { return ['entries', 'production', 'payments', 'expenses'].some(function (c) { return db[c].some(function (x) { return !isDemo(x); }); }); }
   function loadDemo() {
+    if (hasReal() || hasDemo()) { toast('Demo data can be added only to an empty register'); return; }
     var parties = ['SHARMA CONSTRUCTION', 'MITTAL TRADERS', 'RANA BUILDCON', 'VERMA INFRA', 'SAINI TRADERS', 'ASHU', 'GANESH'];
     var rates = { '40MM': 380, '20MM': 420, '10MM': 450, 'DUST': 300, 'SAND': 520, 'GSB': 260, 'STONE DUST': 280, 'PANGI': 350, '10+20': 430 };
-    db.materials.forEach(function (m) { if (!m.rate) m.rate = rates[m.name] || 400; if (!m.opening) m.opening = 800; });
-    parties.forEach(function (n) { if (!db.parties.some(function (p) { return p.name === n; })) db.parties.push({ id: uid(), name: n, phone: '98' + Math.floor(10000000 + Math.random() * 89999999), address: 'Dehradun', opening: 0 }); });
+    var was = { next: db.nextToken, materials: {} };
+    db.materials.forEach(function (m) { var o = {}; if (!m.rate) o.rate = m.rate = rates[m.name] || 400; if (!m.opening) o.opening = m.opening = 800; was.materials[m.name] = o; });
+    db.settings.demo = was;
+    parties.forEach(function (n) { if (!db.parties.some(function (p) { return p.name === n; })) db.parties.push({ id: demoId(), name: n, phone: '98' + Math.floor(10000000 + Math.random() * 89999999), address: 'Dehradun', opening: 0 }); });
     var drivers = ['Rakesh Singh', 'Mohan Lal', 'Suresh Kumar', 'Imran Khan', 'Gurpreet Singh'];
-    drivers.forEach(function (n, i) { if (!db.drivers.some(function (d) { return d.name === n; })) db.drivers.push({ id: uid(), name: n, phone: '97' + (10000000 + i * 1234567), vehicle: 'UK07CA' + (1200 + i * 111), transporter: i % 2 ? 'Doon Transport' : 'Self' }); });
+    drivers.forEach(function (n, i) { if (!db.drivers.some(function (d) { return d.name === n; })) db.drivers.push({ id: demoId(), name: n, phone: '97' + (10000000 + i * 1234567), vehicle: 'UK07CA' + (1200 + i * 111), transporter: i % 2 ? 'Doon Transport' : 'Self' }); });
     var mats = ['40MM', '20MM', '10MM', 'DUST', 'SAND', 'GSB'], prefixes = ['UK07CA', 'UK17TA', 'UP15BT', 'UK08TA', 'HR38AD', 'UK16CA'];
     var seed = 7; function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
     for (var day = 9; day >= 0; day--) {
@@ -1635,14 +1647,27 @@
         var mat = mats[Math.floor(rnd() * mats.length)], w = round2(20 + rnd() * 15), credit = rnd() < 0.55;
         var party = credit ? parties[Math.floor(rnd() * 5)] : (rnd() < 0.5 ? 'CASH SALE' : parties[5 + Math.floor(rnd() * 2)]);
         var rate = rateOf(mat);
-        db.entries.push({ id: uid(), date: d, time: time, shift: shiftOf(time), token: String(db.nextToken++), vehicle: prefixes[Math.floor(rnd() * 6)] + (1000 + Math.floor(rnd() * 8999)), place: rnd() < 0.8 ? 'LOCAL' : 'OUTSTATION', party: party, material: mat, weight: w, royalty: w, mode: credit ? 'Credit' : ['Cash', 'GPay', 'UPI', 'PhonePe'][Math.floor(rnd() * 4)], rate: rate, dala: credit ? [0, 50, 100][Math.floor(rnd() * 3)] : 0, amount: round2(w * rate), driver: drivers[Math.floor(rnd() * drivers.length)], remarks: '', createdAt: new Date().toISOString() });
+        db.entries.push({ id: demoId(), date: d, time: time, shift: shiftOf(time), token: String(db.nextToken++), vehicle: prefixes[Math.floor(rnd() * 6)] + (1000 + Math.floor(rnd() * 8999)), place: rnd() < 0.8 ? 'LOCAL' : 'OUTSTATION', party: party, material: mat, weight: w, royalty: w, mode: credit ? 'Credit' : ['Cash', 'GPay', 'UPI', 'PhonePe'][Math.floor(rnd() * 4)], rate: rate, dala: credit ? [0, 50, 100][Math.floor(rnd() * 3)] : 0, amount: round2(w * rate), driver: drivers[Math.floor(rnd() * drivers.length)], remarks: '', createdAt: new Date().toISOString() });
       }
-      mats.forEach(function (m) { db.production.push({ id: uid(), date: d, material: m, qty: round2(60 + rnd() * 80), note: 'Plant output' }); });
-      if (day % 3 === 0) parties.slice(0, 5).forEach(function (p) { if (rnd() < 0.6) db.payments.push({ id: uid(), date: d, party: p, amount: Math.round(20000 + rnd() * 60000), mode: rnd() < 0.5 ? 'Bank Transfer' : 'Cash', remark: rnd() < 0.3 ? 'Advance' : 'Payment' }); });
-      db.expenses.push({ id: uid(), date: d, category: 'Diesel', amount: Math.round(8000 + rnd() * 6000), mode: 'Cash', note: 'Loader + crusher' });
-      if (day % 4 === 1) db.expenses.push({ id: uid(), date: d, category: 'Wages / Labour', amount: 18000, mode: 'Cash', note: 'Weekly wages' });
+      mats.forEach(function (m) { db.production.push({ id: demoId(), date: d, material: m, qty: round2(60 + rnd() * 80), note: 'Plant output' }); });
+      if (day % 3 === 0) parties.slice(0, 5).forEach(function (p) { if (rnd() < 0.6) db.payments.push({ id: demoId(), date: d, party: p, amount: Math.round(20000 + rnd() * 60000), mode: rnd() < 0.5 ? 'Bank Transfer' : 'Cash', remark: rnd() < 0.3 ? 'Advance' : 'Payment' }); });
+      db.expenses.push({ id: demoId(), date: d, category: 'Diesel', amount: Math.round(8000 + rnd() * 6000), mode: 'Cash', note: 'Loader + crusher' });
+      if (day % 4 === 1) db.expenses.push({ id: demoId(), date: d, category: 'Wages / Labour', amount: 18000, mode: 'Cash', note: 'Weekly wages' });
     }
+    was.last = db.nextToken;
     return save().then(function (ok) { if (ok) toast('Demo data loaded'); render(); });
+  }
+  // Takes out only what the demo put in. Rates and stock that were changed by hand since then stay.
+  function removeDemo() {
+    var was = db.settings.demo || { materials: {} }, used = {};
+    ['entries', 'production', 'payments', 'expenses'].forEach(function (c) { db[c] = db[c].filter(function (x) { return !isDemo(x); }); });
+    db.entries.concat(db.payments).forEach(function (x) { used[x.party] = 1; });
+    db.parties = db.parties.filter(function (p) { return !isDemo(p) || used[p.name] || num(p.opening); });
+    db.drivers = db.drivers.filter(function (x) { return !isDemo(x) || db.entries.some(function (e) { return String(e.driver).toUpperCase() === x.name.toUpperCase(); }); });
+    db.materials.forEach(function (m) { var o = was.materials[m.name] || {}; if (o.rate && m.rate === o.rate) m.rate = 0; if (o.opening && m.opening === o.opening) m.opening = 0; });
+    if (was.next && db.nextToken === was.last) db.nextToken = was.next;
+    delete db.settings.demo;
+    return save().then(function (ok) { if (ok) toast('Demo data removed'); render(); });
   }
 
   // ---------- events ----------
@@ -1723,7 +1748,8 @@
         });
         break;
       case 'backup-later': writeSmall(BACKUP_KEY, Object.assign(readSmall(BACKUP_KEY) || {}, { later: today() })); render(); break;
-      case 'demo': if (db.entries.length && !ask('Add demo entries on top of your existing data?')) break; sync().then(loadDemo); break;
+      case 'demo': sync().then(loadDemo); break;
+      case 'undemo': if (ask('Remove all demo data? Your own entries stay.')) sync().then(removeDemo); break;
       case 'wipe': if (ask('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && ask('This cannot be undone. Delete everything?')) replaceAll(defaults()).then(function (ok) { if (ok) { writeSmall(DRAFT_KEY, null); dropOldCopy(); state.draft = state.parked = null; state.restored = ''; toast('All data deleted'); } render(); }); break;
       case 'save-damaged': downloadText(damaged, 'StoneCrusher_Damaged_' + today() + '.json'); damagedKept = true; render(); break;
       case 'start-empty': if (ask('Start with an empty register? The damaged data will be removed from this device.')) replaceAll(defaults()).then(function (ok) { if (ok) dropOldCopy(); render(); }); break;

@@ -126,7 +126,7 @@ html[lang="hi"] .topbar h1 { line-height: 1.35; }
 
 /* Login */
 .link-btn { font: inherit; padding: 0; border: 0; background: none; color: var(--link); text-decoration: underline; cursor: pointer; }
-[data-role="munshi"] :is([data-action^="del-"], [data-action="add-material"], [data-action="merge-party"], [data-action="edit-party"][data-id], [data-action="restore"], [data-action="import"], [data-action="demo"], [data-action="wipe"], #price-form [type="submit"]) { display: none !important; }
+[data-role="munshi"] :is([data-action^="del-"], [data-action="add-material"], [data-action="merge-party"], [data-action="edit-party"][data-id], [data-action="restore"], [data-action="import"], [data-action="demo"], [data-action="undemo"], [data-action="wipe"], #price-form [type="submit"]) { display: none !important; }
 
 /* Challan (always light, print-ready) */
 .challan { background: #ffffff; color: #0e1b2c; border-radius: var(--radius-md); padding: 32px; max-width: 780px; margin: 0 auto; width: 100%; font-size: 14px; }
@@ -144,6 +144,13 @@ html[lang="hi"] .topbar h1 { line-height: 1.35; }
 .challan .signs { display: flex; justify-content: space-between; margin-top: 64px; font-size: 12px; color: #4d5f75; }
 .challan .signs div { border-top: 1px solid #8a9bb0; padding-top: 4px; min-width: 180px; text-align: center; }
 
+/* Laptops: today's register fits beside the entry form without sliding */
+@media (max-width: 1200px) { .content:has(#entry-form) .wide-left { grid-template-columns: minmax(0, 1fr); } }
+@media (min-width: 1201px) and (max-width: 1600px) {
+  .content:has(#entry-form) .wide-left { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+  .content:has(#entry-form) .wide-left :is(th, td) { padding-inline: 7px; }
+  .content:has(#entry-form) .wide-left td:first-child .usc-badge { display: table; margin-top: 2px; }
+}
 @media (max-width: 1100px) {
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wide-left, .two { grid-template-columns: minmax(0, 1fr); }

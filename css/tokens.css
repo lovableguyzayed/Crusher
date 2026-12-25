@@ -1,5 +1,6 @@
 /* Uttaranchal Stone Crusher — generated from the design system tokens.json */
 :root, [data-theme="dark"] {
+  color-scheme: dark; /* calendar icon, lists and scrollbars that the browser draws */
   --surface: #0e1b2c;
   --surface-raised: #16283f;
   --surface-sunken: #0a1522;
@@ -23,6 +24,7 @@
   --focus-ring: 0 0 0 2px #0e1b2c, 0 0 0 4px #f7931e;
 }
 [data-theme="light"] {
+  color-scheme: light;
   --surface: #f3f5f8;
   --surface-raised: #ffffff;
   --surface-sunken: #e6ebf1;
