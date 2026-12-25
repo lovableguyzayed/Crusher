@@ -2,7 +2,7 @@
    it keeps small text records and a log of every change.
 
    rec   { k: 'entries/<id>', n: order, v: JSON text }
-   log   { at, who, dev, ch: [{ k, b: text before the change }] }, numbered 1, 2, 3…
+   log   { at, who, dev, ch: [{ k, b: text before the change }] }, numbered 1, 2, 3…; act: 'back' = a deleted item brought back
          or { reset: true } when everything was replaced
    meta  'ready' is set once the register has been moved here completely
 
@@ -74,8 +74,9 @@
       return run('readwrite', function (tx, out) {
         var rec = tx.objectStore('rec');
         changes.forEach(function (c) { if (c.v === null) rec.delete(c.k); else rec.put({ k: c.k, n: c.n, v: c.v }); });
-        tx.objectStore('log').add({ at: new Date().toISOString(), who: info.who, dev: info.dev, ch: changes.map(function (c) { return c.b === undefined ? { k: c.k } : { k: c.k, b: c.b }; }) })
-          .onsuccess = function (ev) { out.seq = ev.target.result; };
+        var line = { at: new Date().toISOString(), who: info.who, dev: info.dev, ch: changes.map(function (c) { return c.b === undefined ? { k: c.k } : { k: c.k, b: c.b }; }) };
+        if (info.act) line.act = info.act;
+        tx.objectStore('log').add(line).onsuccess = function (ev) { out.seq = ev.target.result; };
       });
     },
     // Present state of every record changed after `seq`: { seq, reset, recs: [{ k, n, v or null }] }
@@ -91,6 +92,12 @@
           });
         };
       });
+    },
+    // The log lines numbered to-count+1 … to, newest first.
+    history: function (to, count) {
+      return run('readonly', function (tx, out) {
+        tx.objectStore('log').getAll(IDBKeyRange.bound(to - count + 1, to)).onsuccess = function (ev) { out.lines = ev.target.result.reverse(); };
+      }).then(function (out) { return out.lines; });
     },
     // Throws away the register and its history and stores these records instead.
     replace: function (recs, info) {

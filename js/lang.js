@@ -324,6 +324,27 @@ A new version of the app is ready. = ऐप का नया वर्शन त
 Your data stays as it is. = आपका डेटा वैसा ही रहेगा।
 Add to Home screen = होम स्क्रीन पर लगाएँ
 To get an icon on the phone: open the browser menu and choose “Add to Home screen”. = फ़ोन पर आइकन लगाने के लिए: ब्राउज़र का मेनू खोलें और “होम स्क्रीन पर जोड़ें” (Add to Home screen) चुनें।`);
+  add(`Change Record = बदलाव का रिकॉर्ड
+Show = क्या दिखाएँ
+Changed and deleted = बदला और हटाया हुआ
+Everything, also new entries = सब कुछ, नई एंट्री भी
+Find = खोजें
+Vehicle, party, amount = गाड़ी, पार्टी, रकम
+Loading… = आ रहा है…
+Added = नया
+Changed = बदला
+Deleted = हटाया
+Brought back = वापस लाया
+Bring back = वापस लाएँ
+Payment = भुगतान
+Expense = खर्चा
+Show older = पुराना दिखाएँ
+Nothing found. = कुछ नहीं मिला।
+No changes yet. = अभी कोई बदलाव नहीं।
+It is already in the register = यह रजिस्टर में पहले से है
+The change record could not be read. = बदलाव का रिकॉर्ड पढ़ा नहीं जा सका।
+The whole register was replaced here. Older changes are not kept. = यहाँ पूरा रजिस्टर बदला गया था। उससे पुराने बदलाव नहीं रखे गए।
+Without login every change carries the name written in Settings. To see who really did it, login has to be turned on. = बिना लॉगिन के हर बदलाव पर सेटिंग में लिखा नाम आता है। असल में किसने किया, यह देखने के लिए लॉगिन चालू करना होगा।`);
   // login
   add(`Login = लॉगिन
 Log in = लॉगिन करें
@@ -405,6 +426,7 @@ Start with an empty register? The damaged data will be removed from this device.
     [/^Ledger — (.+)$/, 'खाता — $1'],
     [/^Payment — (.+?)( · .*)?$/, 'जमा — {1}$2'],
     [/^Sales Report · (.+)$/, function (m) { return 'बिक्री रिपोर्ट · ' + m[1].replace(' to ', ' से '); }],
+    [/^and (\d+) more in the same save$/, 'और $1 इसी के साथ'],
     [/^(\d+) trips?$/, '$1 ट्रिप'],
     [/^(₹ [\d.,]+) advance$/, '$1 एडवांस'],
     [/^Advance with us (.+)$/, 'हमारे पास एडवांस $1'],

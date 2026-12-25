@@ -20,6 +20,7 @@ It works on a phone at the weighbridge and on a laptop in the office. There is n
 | **PDF Challan** | A print-ready cash or credit challan with the amount in words and signature lines. Use *Print → Save as PDF*. *Send on WhatsApp* opens WhatsApp with the challan written as a message to the customer's saved number; you press Send. |
 | **Excel Import / Export** | Imports your existing monthly register: daily sheets named `01-Aug`, `02-Aug`… plus rates from `MASTER DATA`. It can also import a simple one-row-per-vehicle sheet (download the template from Settings). Duplicates are skipped. Exports all data, a single day, a report or a party ledger. |
 | **Price List** | Sets the sale rate (₹/TON) and opening stock for each material, and lets you add new materials. Saving rates also prices any bill sales that were saved or imported without a rate. |
+| **Change Record** | What was changed or deleted, when and under which name, with the old value. A deleted entry, payment, expense or driver can be brought back. Only for the Malik when login is on. |
 | **Settings** | Company name, address and GSTIN (used on the challan), the next token number, JSON backup/restore, demo data and delete-all. |
 
 ## Running it

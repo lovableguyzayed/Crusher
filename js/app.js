@@ -163,10 +163,10 @@
     }).catch(function () { return false; });
   }
   function tellOthers() { try { localStorage.setItem(PING_KEY, Date.now() + '-' + Math.random()); } catch (e) { /* they also look when they come to the front */ } }
-  function info() { return { who: userName(), dev: device }; }
+  function info(act) { return { who: userName(), dev: device, act: act }; }
 
   // Stores what changed in db. Resolves true only when it is really stored; otherwise the change is undone.
-  function save() {
+  function save(act) {
     if (!loaded) return Promise.resolve(false);
     var changes = [], seen = {};
     eachRecord(db, function (k, v) { seen[k] = 1; if (base[k] !== v) changes.push({ k: k, v: v, b: base[k] }); });
@@ -177,7 +177,7 @@
       pending[c.k] = (pending[c.k] || 0) + 1;
     });
     var release = function () { changes.forEach(function (c) { if (!--pending[c.k]) delete pending[c.k]; }); };
-    return (noStore ? Promise.reject() : S.write(changes, info())).then(function (r) {
+    return (noStore ? Promise.reject() : S.write(changes, info(act))).then(function (r) {
       release(); saveFailed = false;
       if (r.seq === lastSeq + 1) lastSeq = r.seq; else sync();
       tellOthers(); measureStorage();
@@ -336,6 +336,7 @@
       excel: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 8l8 8M16 8l-8 8"/>',
       download: '<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>',
       upload: '<path d="M12 21V9M7 14l5-5 5 5M4 3h16"/>',
+      history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/>',
       chat: '<path d="M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 21l2.1-5.4A8.5 8.5 0 1 1 21 11.5z"/>',
       print: '<path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
       user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.5-7 8-7s8 3 8 7"/>'
@@ -358,6 +359,7 @@
     ['expenses', 'Expenses', 'receipt'],
     ['reports', 'Reports', 'report'],
     ['prices', 'Price List (Material)', 'price'],
+    ['history', 'Change Record', 'history'],
     ['settings', 'Settings', 'settings']
   ];
   var TITLES = {}; NAV.forEach(function (n) { TITLES[n[0]] = n[1]; });
@@ -432,7 +434,7 @@
   // Without a Firebase project there is no login and everyone may do everything, as before.
   function isMalik() { return !C.enabled || !!(C.session() && C.session().role === 'malik'); }
   function mayEdit(e) { return isMalik() || regDate(e) === currentRegDate(); }
-  var MALIK_ONLY = ['del-entry', 'del-production', 'del-payment', 'del-expense', 'del-driver', 'del-material', 'add-material', 'merge-party', 'restore', 'import', 'demo', 'wipe', 'add-login', 'login-active'];
+  var MALIK_ONLY = ['del-entry', 'del-production', 'del-payment', 'del-expense', 'del-driver', 'del-material', 'add-material', 'merge-party', 'restore', 'import', 'demo', 'wipe', 'add-login', 'login-active', 'bring-back'];
   function mayDo(action, id) { return isMalik() || (MALIK_ONLY.indexOf(action) < 0 && !(action === 'edit-party' && id)); }
   var loginNote = '';
   function viewLogin() {
@@ -546,7 +548,7 @@
     if (C.enabled && !C.session()) { document.getElementById('app').innerHTML = viewLogin(); return; }
     document.documentElement.setAttribute('data-role', isMalik() ? 'malik' : 'munshi');
     var r = route();
-    var views = { dashboard: viewDashboard, entry: viewEntry, sales: viewSales, stock: viewStock, parties: viewParties, party: viewParty, drivers: viewDrivers, payments: viewPayments, expenses: viewExpenses, reports: viewReports, prices: viewPrices, settings: viewSettings, challan: viewChallan };
+    var views = { dashboard: viewDashboard, entry: viewEntry, sales: viewSales, stock: viewStock, parties: viewParties, party: viewParty, drivers: viewDrivers, payments: viewPayments, expenses: viewExpenses, reports: viewReports, prices: viewPrices, history: viewHistory, settings: viewSettings, challan: viewChallan };
     var active = r.page === 'party' ? 'parties' : r.page === 'challan' ? 'sales' : r.page;
     var shift = shiftOf(nowTime());
     var theme = document.documentElement.getAttribute('data-theme');
@@ -1121,6 +1123,102 @@
       '<p class="muted small">Bill sale (Credit) amount = Weight (TON) × this rate, as in the Excel register. Cash entries can type their own amount.</p>';
   }
 
+  // ---------- change record ----------
+  // Every save wrote down what each item was before it. Reading that newest first also gives what it became.
+  var FIELDS = {
+    date: 'Date', time: 'Time', shift: 'Shift', token: 'Token', vehicle: 'Vehicle', party: 'Party', category: 'Category', name: 'Name', phone: 'Phone', address: 'Address', transporter: 'Transporter',
+    material: 'Material', weight: 'Weight', royalty: 'Royalty', qty: 'Quantity', mode: 'Mode', rate: 'Rate', dala: 'Dala', amount: 'Amount', opening: 'Opening', place: 'Place', driver: 'Driver', remarks: 'Remarks', remark: 'Remark', note: 'Note',
+    company: 'Company Name', tagline: 'Tagline', gstin: 'GSTIN', user: 'Signed-in name'
+  };
+  var KINDS = { entries: 'Entry', payments: 'Payment', expenses: 'Expense', production: 'Production', parties: 'Customer', drivers: 'Driver', materials: 'Material', settings: 'Settings' };
+  var ACTS = { added: 'Added', changed: 'Changed', deleted: 'Deleted', back: 'Brought back' };
+  var hist = { all: false, find: '', show: 40, run: 0 };
+  function fieldText(list, key, v) {
+    if (v === undefined || v === null || v === '') return '—';
+    if (key === 'date') return fmtDate(v);
+    if (key === 'shift') return v === 'DAY' ? 'Day' : 'Night';
+    if (key === 'mode') return v === 'Credit' ? 'Credit (Bill)' : v;
+    if (key === 'amount' || key === 'rate' || key === 'dala' || (key === 'opening' && list === 'parties')) return inr(num(v));
+    if (key === 'weight' || key === 'royalty' || key === 'qty' || key === 'opening') return ton(num(v));
+    return String(v);
+  }
+  function historyTitle(list, x) {
+    return ({ entries: [x.vehicle, x.party, inr(num(x.amount))], payments: [x.party, inr(num(x.amount))], expenses: [x.category, inr(num(x.amount))], production: [x.material, ton(num(x.qty)) + ' TON'] }[list] || [x.name]).filter(Boolean);
+  }
+  // Goes back through the log until enough lines are found. Resolves { lines, more }.
+  function readHistory() {
+    var later = {}, names = {}, out = [], want = hist.show, find = hist.find.trim().toUpperCase();
+    var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
+    db.parties.forEach(function (p) { names[p.id] = p.name; });
+    var item = function (text) { if (text === null) return null; var x = JSON.parse(text); if (x.partyId !== undefined) x.party = names[x.partyId] || '?'; return x; };
+    var line = function (l) {
+      if (l.reset) return { at: l.at, who: l.who, reset: true, items: [] };
+      l.ch.forEach(function (c) { if (c.b && c.k.indexOf('parties/') === 0 && !has(names, c.k.slice(8))) names[c.k.slice(8)] = JSON.parse(c.b).name; });
+      var items = [];
+      l.ch.forEach(function (c) {
+        var i = c.k.indexOf('/'), list = c.k.slice(0, i), last = !has(later, c.k), now = last ? (base[c.k] === undefined ? null : base[c.k]) : later[c.k], was = c.b === undefined ? null : c.b;
+        later[c.k] = was;
+        if (!KINDS[list] || (was === null && now === null)) return;
+        var act = was === null ? (l.act === 'back' ? 'back' : 'added') : now === null ? 'deleted' : 'changed';
+        if (act === 'added' && !hist.all) return;
+        var a = item(was), b = item(now), diff = [];
+        if (act === 'changed') Object.keys(FIELDS).forEach(function (k) { var x = fieldText(list, k, a[k]), y = fieldText(list, k, b[k]); if (x !== y) diff.push([FIELDS[k], x, y]); });
+        if (act === 'changed' && !diff.length) return;
+        var it = { key: c.k, list: list, act: act, title: list === 'settings' ? [] : historyTitle(list, a || b), diff: diff, back: act === 'deleted' && last && list !== 'parties', was: a };
+        if (find && [it.title.join(' '), diff.map(function (d) { return d[1] + ' ' + d[2]; }).join(' '), l.who].join(' ').toUpperCase().replace(/,/g, '').indexOf(find.replace(/,/g, '')) < 0) return;
+        items.push(it);
+      });
+      return items.length ? { at: l.at, who: l.who, items: items } : null;
+    };
+    var step = function (to) {
+      if (to < 1 || out.length > want) return { lines: out.slice(0, want), more: out.length > want };
+      return S.history(to, 500).then(function (list) {
+        list.forEach(function (l) { if (out.length <= want) { var x = line(l); if (x) out.push(x); } });
+        return step(to - 500);
+      });
+    };
+    return sync().then(function () { return step(lastSeq); });
+  }
+  function historyLine(l) {
+    var at = new Date(l.at), few = l.items.slice(0, 5);
+    var head = '<div class="log-head"><span>' + pad(at.getHours()) + ':' + pad(at.getMinutes()) + '</span><b data-keep>' + esc(l.who || '—') + '</b></div>';
+    if (l.reset) return '<li>' + head + '<p>The whole register was replaced here. Older changes are not kept.</p></li>';
+    return '<li>' + head + few.map(function (it) {
+      return '<div class="log-item"><div class="log-title"><span class="usc-badge' + (it.act === 'deleted' ? ' usc-badge-danger' : '') + '">' + ACTS[it.act] + '</span><span class="muted">' + KINDS[it.list] + '</span><b class="wrap">' + it.title.map(function (x) { return '<span>' + esc(x) + '</span>'; }).join(' · ') + '</b></div>' +
+        (it.diff.length ? '<dl>' + it.diff.map(function (d) { return '<dt>' + d[0] + '</dt><dd class="wrap"><s>' + esc(d[1]) + '</s> <span aria-hidden="true">→</span> <b>' + esc(d[2]) + '</b></dd>'; }).join('') + '</dl>' : '') +
+        (it.back ? '<button class="usc-btn" data-action="bring-back" data-id="' + esc(it.key) + '">Bring back</button>' : '') + '</div>';
+    }).join('') + (l.items.length > few.length ? '<p class="muted small">and ' + (l.items.length - few.length) + ' more in the same save</p>' : '') + '</li>';
+  }
+  function fillHistory() {
+    var run = ++hist.run;
+    return readHistory().then(function (r) {
+      var box = document.getElementById('history-list'); if (!box || run !== hist.run) return;
+      hist.found = {}; r.lines.forEach(function (l) { l.items.forEach(function (it) { if (it.back) hist.found[it.key] = it; }); });
+      var day = '';
+      box.innerHTML = r.lines.length ? '<ul class="log">' + r.lines.map(function (l) {
+        var d = isoDate(new Date(l.at)), h = d === day ? '' : '<li class="log-day">' + fmtLong(d) + '</li>'; day = d; return h + historyLine(l);
+      }).join('') + '</ul>' + (r.more ? '<div class="form-actions" style="padding:0 16px 16px"><button class="usc-btn" data-action="history-more">Show older</button></div>' : '') : '<div class="empty">' + (hist.find ? 'Nothing found.' : 'No changes yet.') + '</div>';
+    }).catch(function (e) { var box = document.getElementById('history-list'); if (box && run === hist.run) box.innerHTML = '<div class="empty">The change record could not be read.</div>'; if (window.console) console.error(e); });
+  }
+  function viewHistory() {
+    if (!isMalik()) return '<div class="empty">Only the Malik can do this</div>';
+    setTimeout(fillHistory, 0);
+    return '<div class="toolbar no-print">' + field('Show', select('histAll', [['', 'Changed and deleted'], ['1', 'Everything, also new entries']], hist.all ? '1' : '')) +
+      field('Find', input('histFind', hist.find, 'type="search" placeholder="Vehicle, party, amount" autocomplete="off"')) + '</div>' +
+      card('Change Record', '<div id="history-list"><div class="empty">Loading…</div></div>') +
+      (C.enabled ? '' : '<p class="muted small">Without login every change carries the name written in Settings. To see who really did it, login has to be turned on.</p>');
+  }
+  function bringBack(key) {
+    var it = hist.found && hist.found[key]; if (!it) return;
+    sync().then(function () {
+      if (base[key] !== undefined) { toast('It is already in the register'); return fillHistory(); }
+      var x = Object.assign({}, it.was);
+      if (hasPartyName(it.list)) { x.partyId = undefined; addParty(x.party); }
+      db[it.list].push(x);
+      return save('back').then(function (ok) { if (ok) { toast('Brought back'); return fillHistory(); } render(); });
+    });
+  }
+
   function viewSettings() {
     var s = db.settings;
     return '<div class="grid two" style="align-items:start">' +
@@ -1564,6 +1662,7 @@
       if (!news) return;
       var ef = document.getElementById('entry-form'); if (ef) refreshToken(ef);
       // do not redraw under someone who is typing; their save picks the new data up
+      if (route().page === 'history') { fillHistory(); return; }
       if (!dlg.open && ['entry', 'prices', 'settings'].indexOf(route().page) < 0) render();
     });
   }
@@ -1628,6 +1727,8 @@
       case 'wipe': if (ask('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && ask('This cannot be undone. Delete everything?')) replaceAll(defaults()).then(function (ok) { if (ok) { writeSmall(DRAFT_KEY, null); dropOldCopy(); state.draft = state.parked = null; state.restored = ''; toast('All data deleted'); } render(); }); break;
       case 'save-damaged': downloadText(damaged, 'StoneCrusher_Damaged_' + today() + '.json'); damagedKept = true; render(); break;
       case 'start-empty': if (ask('Start with an empty register? The damaged data will be removed from this device.')) replaceAll(defaults()).then(function (ok) { if (ok) dropOldCopy(); render(); }); break;
+      case 'bring-back': t.disabled = true; bringBack(id); break;
+      case 'history-more': hist.show += 40; fillHistory(); break;
       case 'new-version': t.disabled = true; useNewVersion(); break;
       case 'install': if (app.installer) { app.installer.prompt(); app.installer = null; } break;
       case 'lang': L.set(t.getAttribute('data-lang')); render(); break;
@@ -1652,6 +1753,7 @@
   });
   document.addEventListener('change', function (ev) {
     if (ev.target.hasAttribute && ev.target.hasAttribute('data-show-password')) { ev.target.closest('form').elements.password.type = ev.target.checked ? 'text' : 'password'; return; }
+    if (ev.target.name === 'histAll') { hist.all = !!ev.target.value; hist.show = 40; fillHistory(); return; }
     var b = ev.target.getAttribute && ev.target.getAttribute('data-bind');
     if (b) { state[b] = ev.target.value; if (b.indexOf('report') === 0) state.reportRange = ''; if (b === 'reportFrom' && state.reportTo < state.reportFrom) state.reportTo = state.reportFrom; if (b === 'reportTo' && state.reportFrom > state.reportTo) state.reportFrom = state.reportTo; render(); return; }
     if (ev.target.form && ev.target.form.id === 'entry-form') {
@@ -1668,6 +1770,7 @@
     clearWarning(el.form);
   }
   document.addEventListener('input', function (ev) {
+    if (ev.target.name === 'histFind') { hist.find = ev.target.value; hist.show = 40; clearTimeout(hist.wait); hist.wait = setTimeout(fillHistory, 250); return; }
     if (ev.target.form && ev.target.form.id === 'entry-form') {
       touched(ev.target);
       if (ev.target.name === 'vehicle') { var known = db.drivers.find(function (d) { return d.vehicle === ev.target.value.toUpperCase().replace(/\s+/g, ''); }); if (known && !ev.target.form.elements.driver.value) ev.target.form.elements.driver.value = known.name; }
