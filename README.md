@@ -32,6 +32,12 @@ It works on a phone at the weighbridge and on a laptop in the office. There is n
 
 All records are saved in the browser you use (IndexedDB database `usc-register`, see `js/store.js`). Nothing is uploaded. Every save also logs what the record was before, when it changed and under which signed-in name. A register from an earlier version (`localStorage`, key `usc-data-v1`) is copied over and checked the first time the app opens; the old copy is left in place. Each phone or laptop keeps its own copy, so use **Settings → Download Backup** regularly and **Restore Backup** to move data between devices.
 
+## Opening without internet
+
+On an `https://` address (or `localhost`) the app keeps its own files on the device after the first visit, so it opens, saves and makes Excel files without internet, and can be added to the Home screen. **Settings → Use without internet** says when it is ready.
+
+After **every** change to the app run `node tools/stamp.js` and commit `sw.js`; otherwise devices stay on the old version. `node tools/stamp.js --check` tells whether that is needed. When a new version is ready the app shows a *Use new version* button; the register itself is not touched.
+
 ## Language
 
 **Settings → Language** switches the screens between Hindi and English on that device. Saved data, Excel files, the challan and the WhatsApp message stay in English.
@@ -54,6 +60,9 @@ css/tokens.css          design tokens (dark navy + orange; light theme for print
 css/components.css      design-system components (usc-* classes)
 css/app.css             layout, phone/laptop responsive rules, print/challan styles
 js/usc.js               shared helpers: ₹ formatting, shift detection, master lists
+sw.js                   keeps the app's files on the device (list written by tools/stamp.js)
+manifest.webmanifest    name and icons for the Home screen
+fonts/, icons/          kept with the app, nothing is loaded from other sites
 js/lang.js              Hindi words for the screen; add new text here as "English = हिन्दी"
 js/config.js            which Firebase project to use; empty = this device only, no login
 js/cloud.js             login and rights (Malik / Munshi)

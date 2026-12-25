@@ -389,6 +389,36 @@
   function readSmall(key) { try { return JSON.parse(localStorage.getItem(key)) || null; } catch (e) { return null; } }
   function writeSmall(key, v) { try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* only a convenience copy */ } }
 
+  // ---------- opening without internet ----------
+  var app = { possible: false, reg: null, ready: false, fresh: false, installer: null, checked: 0 };
+  function appChanged() { var el = document.getElementById('offline-card'); if (el) el.innerHTML = offlineText(); if (app.fresh && route().page === 'dashboard' && loaded && !dlg.open) render(); }
+  function startOffline() {
+    if (!navigator.serviceWorker || !document.querySelector('link[rel="manifest"]') || location.protocol === 'file:') return;
+    app.possible = true;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (reg) {
+      app.reg = reg; app.checked = Date.now();
+      var look = function () { app.fresh = !!(reg.waiting && reg.active); appChanged(); };
+      reg.addEventListener('updatefound', function () { var w = reg.installing; if (w) w.addEventListener('statechange', look); });
+      navigator.serviceWorker.ready.then(function () { app.ready = true; look(); });
+    }).catch(function () { app.possible = false; appChanged(); }); // the app still works, only not without internet
+  }
+  // An installed app can stay open for days, so it also looks for a new version when it is brought back.
+  function lookForUpdate() { if (app.reg && Date.now() - app.checked > 36e5) { app.checked = Date.now(); app.reg.update().catch(function () { /* no internet */ }); } }
+  function useNewVersion() {
+    if (!app.reg || !app.reg.waiting) return location.reload();
+    navigator.serviceWorker.addEventListener('controllerchange', function () { location.reload(); }, { once: true });
+    app.reg.waiting.postMessage('use-new-version');
+  }
+  window.addEventListener('beforeinstallprompt', function (ev) { ev.preventDefault(); app.installer = ev; appChanged(); });
+  window.addEventListener('appinstalled', function () { app.installer = null; appChanged(); });
+  function offlineText() {
+    if (!app.possible) return '<p style="margin:0">Not available here. It works when the app is opened from its own https link.</p>';
+    var installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    return '<p style="margin-top:0"><b>' + (app.ready ? 'Ready: this app opens without internet' : 'Not ready yet: open the app once with internet') + '</b></p>' +
+      (app.fresh ? '<p><button class="usc-btn usc-btn-primary" data-action="new-version">Use new version</button></p>' : '') +
+      (installed ? '' : app.installer ? '<button class="usc-btn" data-action="install">' + icon('plus') + 'Add to Home screen</button>' : '<p class="small muted" style="margin-bottom:0">To get an icon on the phone: open the browser menu and choose “Add to Home screen”.</p>');
+  }
+
   // ---------- language ----------
   function ask(question) { return window.confirm(L.text(question)); }
   function langButtons() {
@@ -481,7 +511,7 @@
     return 'Storage used: ' + mb(room.used) + ' of ' + mb(room.limit);
   }
   function reminders() {
-    var out = '', b = backupState(), used = room ? room.used / room.limit : 0, btn = '<button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup</button>';
+    var out = app.fresh ? '<div class="save-banner is-note no-print"><div><b>A new version of the app is ready.</b> Your data stays as it is.</div><button class="usc-btn usc-btn-primary" data-action="new-version">Use new version</button></div>' : '', b = backupState(), used = room ? room.used / room.limit : 0, btn = '<button class="usc-btn" data-action="backup">' + icon('download') + 'Download Backup</button>';
     if (used >= 0.8) out += '<div class="save-banner no-print" role="alert"><div><b>Storage is ' + Math.min(100, Math.floor(used * 100)) + '% full.</b> Take a backup now and free some space on this device.</div>' + btn + '</div>';
     else if (b.changed && !b.later && (b.at ? b.days >= 1 : b.fresh >= 10)) {
       out += '<div class="save-banner ' + (b.at && b.days < 3 ? 'is-note ' : '') + 'no-print"><div><b>' + (b.at ? 'Last backup was ' + b.days + (b.days === 1 ? ' day' : ' days') + ' ago.' : 'No backup yet.') + '</b> ' + (b.fresh ? b.fresh + (b.fresh === 1 ? ' entry is' : ' entries are') + ' only on this device.' : 'Newer changes are only on this device.') + '</div>' + btn + '<button class="usc-btn" data-action="backup-later">Later</button></div>';
@@ -1095,6 +1125,7 @@
     var s = db.settings;
     return '<div class="grid two" style="align-items:start">' +
       card('Language', '<div class="usc-card-body">' + langButtons() + '<p class="small muted" style="margin-bottom:0">Only for this phone or browser. Excel files, the challan and the WhatsApp message stay in English.</p></div>') +
+      card('Use without internet', '<div class="usc-card-body" id="offline-card">' + offlineText() + '</div>') +
       accountCard() + (!isMalik() ? '' : card('Company Details', '<form id="settings-form" class="usc-card-body"><div class="form-grid">' +
         field('Company Name', input('company', s.company), 'full') + field('Tagline', input('tagline', s.tagline), 'full') +
         field('Address', input('address', s.address), 'full') + field('GSTIN', input('gstin', s.gstin)) + field('Phone', input('phone', s.phone)) +
@@ -1309,7 +1340,16 @@
   }
 
   // ---------- Excel ----------
-  function needXLSX() { if (!window.XLSX) { toast('Excel library did not load — check the internet connection and reload'); return false; } return true; }
+  // The Excel library is large, so it is loaded the first time it is needed.
+  var excel = null;
+  function withExcel(work) {
+    if (!excel) excel = window.XLSX ? Promise.resolve() : new Promise(function (ok, no) {
+      var el = document.createElement('script'); el.src = 'js/vendor/xlsx.full.min.js';
+      el.onload = function () { if (window.XLSX) ok(); else no(); }; el.onerror = no;
+      document.head.appendChild(el);
+    });
+    return excel.then(work, function () { excel = null; toast('Excel library did not load — check the internet connection and try again', 6000); });
+  }
   var ENTRY_HEAD = ['Date', 'Time', 'Shift', 'Token No', 'Vehicle No', 'Place', 'Party', 'Material', 'Weight (TON)', 'Royalty (TON)', 'Payment Mode', 'Rate', 'Dala', 'Amount', 'Driver', 'Remarks', 'Register Date'];
   function entryRow(e) { return [fmtDate(e.date), e.time, e.shift === 'DAY' ? 'Day' : 'Night', e.token, e.vehicle, e.place, e.party, e.material, e.weight, e.royalty, e.mode, e.rate, e.dala, e.amount, e.driver, e.remarks, fmtDate(regDate(e))]; }
   function sheet(rows, widths) { var ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = (widths || rows[0].map(function () { return 14; })).map(function (w) { return { wch: w }; }); return ws; }
@@ -1317,7 +1357,6 @@
   function exportFile(wb, name) { XLSX.writeFile(wb, name); toast('Downloaded ' + name); }
 
   function exportAll() {
-    if (!needXLSX()) return;
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheet([ENTRY_HEAD].concat(sortEntries(db.entries).map(entryRow))), 'Vehicle Entries');
     XLSX.utils.book_append_sheet(wb, sheet([['Customer', 'Phone', 'Address', 'Opening', 'Billed', 'Paid', 'Balance']].concat(db.parties.map(function (p) { var l = partyLedger(p.name); return [p.name, p.phone, p.address, num(p.opening), l.billed, l.paid, l.balance]; }))), 'Customers');
@@ -1329,14 +1368,12 @@
     exportFile(wb, 'StoneCrusher_AllData_' + today() + '.xlsx');
   }
   function exportDay() {
-    if (!needXLSX()) return;
     var es = sortEntries(db.entries.filter(function (e) { return regDate(e) === state.salesDate; }));
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheet([ENTRY_HEAD].concat(es.map(entryRow))), fmtDate(state.salesDate));
     exportFile(wb, 'DailySales_' + state.salesDate + '.xlsx');
   }
   function exportReport() {
-    if (!needXLSX()) return;
     var r = reportData(state.reportFrom, state.reportTo), wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheet([['Sales Report', fmtDate(state.reportFrom) + ' to ' + fmtDate(state.reportTo)], [], ['Total Vehicles', r.es.length], ['Total Quantity (TON)', round2(r.qty)], ['Total Sales', r.sales], ['Bill Sale (Credit)', r.credit], ['Paid at once', r.cash], ['Dala', r.dala], [], ['', 'Cash', 'Online / Bank'], ['Sales paid at once', r.got.cash, r.got.online], ['Payments received', r.paid.cash, r.paid.online], ['Expenses', -r.spent.cash, -r.spent.online], ['Net for these days', r.net.cash, r.net.online]], [26, 24, 18]), 'Summary');
     XLSX.utils.book_append_sheet(wb, sheet([['Material', 'Qty (TON)', 'Amount']].concat(Object.keys(r.byMatQty).map(function (k) { return [k, round2(r.byMatQty[k]), r.byMatAmt[k]]; }))), 'Material-wise');
@@ -1346,14 +1383,12 @@
     exportFile(wb, 'Report_' + state.reportFrom + '_to_' + state.reportTo + '.xlsx');
   }
   function exportParty(name) {
-    if (!needXLSX()) return;
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheet([ENTRY_HEAD].concat(sortEntries(db.entries.filter(function (e) { return e.party === name; })).map(entryRow))), 'Sales');
     XLSX.utils.book_append_sheet(wb, sheet([['Date', 'Amount', 'Mode', 'Remark']].concat(db.payments.filter(function (x) { return x.party === name; }).map(function (x) { return [fmtDate(x.date), x.amount, x.mode, x.remark]; }))), 'Payments');
     exportFile(wb, 'Ledger_' + name.replace(/[^A-Za-z0-9]+/g, '_') + '.xlsx');
   }
   function downloadTemplate() {
-    if (!needXLSX()) return;
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheet([ENTRY_HEAD, [fmtDate(today()), '10:32', 'Day', 1001, 'UK07CA1234', 'LOCAL', 'SHARMA CONSTRUCTION', '20MM', 28.5, 28.5, 'Cash', 420, 0, 11970, 'Rakesh Singh', '']]), 'Vehicle Entries');
     exportFile(wb, 'StoneCrusher_Import_Template.xlsx');
@@ -1473,9 +1508,11 @@
           if (damaged !== null) replaceAll(d).then(finish);
           else sync().then(function () { db = d; return save(); }).then(finish);
         } else {
-          if (!needXLSX()) return;
-          var wb = XLSX.read(new Uint8Array(reader.result), { type: 'array', cellDates: true });
-          sync().then(function () { return importWorkbook(wb); }).catch(function (err) { toast('Could not read the file: ' + err.message, 6000); });
+          var file = new Uint8Array(reader.result);
+          withExcel(function () {
+            var wb = XLSX.read(file, { type: 'array', cellDates: true });
+            return sync().then(function () { return importWorkbook(wb); });
+          }).catch(function (err) { toast('Could not read the file: ' + err.message, 6000); });
         }
       } catch (err) { toast('Could not read the file: ' + err.message, 6000); }
       fileInput.value = '';
@@ -1530,7 +1567,7 @@
       if (!dlg.open && ['entry', 'prices', 'settings'].indexOf(route().page) < 0) render();
     });
   }
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) { catchUp(); checkRights(); } });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { catchUp(); checkRights(); lookForUpdate(); } });
   window.addEventListener('pageshow', function (ev) { if (ev.persisted) catchUp(); });
   document.addEventListener('click', function (ev) {
     var t = ev.target.closest('[data-action]'); if (!t) return;
@@ -1571,11 +1608,11 @@
       case 'range':
         state.reportRange = t.getAttribute('data-range'); render(); break;
       case 'print': window.print(); break;
-      case 'export-day': exportDay(); break;
-      case 'export-report': exportReport(); break;
-      case 'export-party': exportParty(t.getAttribute('data-party')); break;
-      case 'export-all': exportAll(); break;
-      case 'template': downloadTemplate(); break;
+      case 'export-day': withExcel(exportDay); break;
+      case 'export-report': withExcel(exportReport); break;
+      case 'export-party': var of = t.getAttribute('data-party'); withExcel(function () { exportParty(of); }); break;
+      case 'export-all': withExcel(exportAll); break;
+      case 'template': withExcel(downloadTemplate); break;
       case 'import': fileMode = 'import'; fileInput.accept = '.xlsx,.xls,.csv'; fileInput.click(); break;
       case 'restore': fileMode = 'restore'; fileInput.accept = '.json'; fileInput.click(); break;
       case 'backup':
@@ -1591,6 +1628,8 @@
       case 'wipe': if (ask('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && ask('This cannot be undone. Delete everything?')) replaceAll(defaults()).then(function (ok) { if (ok) { writeSmall(DRAFT_KEY, null); dropOldCopy(); state.draft = state.parked = null; state.restored = ''; toast('All data deleted'); } render(); }); break;
       case 'save-damaged': downloadText(damaged, 'StoneCrusher_Damaged_' + today() + '.json'); damagedKept = true; render(); break;
       case 'start-empty': if (ask('Start with an empty register? The damaged data will be removed from this device.')) replaceAll(defaults()).then(function (ok) { if (ok) dropOldCopy(); render(); }); break;
+      case 'new-version': t.disabled = true; useNewVersion(); break;
+      case 'install': if (app.installer) { app.installer.prompt(); app.installer = null; } break;
       case 'lang': L.set(t.getAttribute('data-lang')); render(); break;
       case 'sign-out': if (ask('Log out from this phone? The register stays saved on it.')) { C.signOut(); loginNote = ''; render(); } break;
       case 'add-login': loginDialog(); break;
@@ -1699,6 +1738,7 @@
   window.addEventListener('hashchange', render);
   render();
   openRegister().then(measureStorage).catch(function (e) { openError = (e && (e.message || e.name)) || 'Unknown error'; }).then(function () { if (loaded) { restoreDraft(); state.salesDate = currentRegDate(); } render(); checkRights(); });
+  startOffline();
   window.addEventListener('online', checkRights);
   setInterval(checkRights, 10 * 60 * 1000);
   // keep the shift badge honest across 7 AM / 7 PM
