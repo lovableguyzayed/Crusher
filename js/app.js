@@ -24,8 +24,7 @@
         user: 'Admin'
       },
       materials: U.MATERIALS.map(function (m) { return { name: m, rate: 0, opening: 0 }; }),
-      parties: ['ASHU', 'GANESH', 'MAHAVEER', 'ANAS TRADERS', '3311 SARDAR JI', 'ANKURCHAUHAN', 'PARDEEP', 'RAJPAL GOSAIN', 'RK BANSAL', 'TAHIR', 'CASH SALE']
-        .map(function (n) { return { id: uid(), name: n, phone: '', address: '', opening: 0 }; }),
+      parties: [{ id: uid(), name: 'CASH SALE', phone: '', address: '', opening: 0 }],
       drivers: [],
       entries: [],
       production: [],
@@ -1630,7 +1629,7 @@
   function hasReal() { return ['entries', 'production', 'payments', 'expenses'].some(function (c) { return db[c].some(function (x) { return !isDemo(x); }); }); }
   function loadDemo() {
     if (hasReal() || hasDemo()) { toast('Demo data can be added only to an empty register'); return; }
-    var parties = ['SHARMA CONSTRUCTION', 'MITTAL TRADERS', 'RANA BUILDCON', 'VERMA INFRA', 'SAINI TRADERS', 'ASHU', 'GANESH'];
+    var parties = ['SHARMA CONSTRUCTION', 'MITTAL TRADERS', 'RANA BUILDCON', 'VERMA INFRA', 'SAINI TRADERS', 'DEMO PARTY A', 'DEMO PARTY B'];
     var rates = { '40MM': 380, '20MM': 420, '10MM': 450, 'DUST': 300, 'SAND': 520, 'GSB': 260, 'STONE DUST': 280, 'PANGI': 350, '10+20': 430 };
     var was = { next: db.nextToken, materials: {} };
     db.materials.forEach(function (m) { var o = {}; if (!m.rate) o.rate = m.rate = rates[m.name] || 400; if (!m.opening) o.opening = m.opening = 800; was.materials[m.name] = o; });
