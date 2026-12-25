@@ -32,6 +32,10 @@ It works on a phone at the weighbridge and on a laptop in the office. There is n
 
 All records are saved in the browser you use (IndexedDB database `usc-register`, see `js/store.js`). Nothing is uploaded. Every save also logs what the record was before, when it changed and under which signed-in name. A register from an earlier version (`localStorage`, key `usc-data-v1`) is copied over and checked the first time the app opens; the old copy is left in place. Each phone or laptop keeps its own copy, so use **Settings → Download Backup** regularly and **Restore Backup** to move data between devices.
 
+## Language
+
+**Settings → Language** switches the screens between Hindi and English on that device. Saved data, Excel files, the challan and the WhatsApp message stay in English.
+
 ## Login (optional)
 
 With `js/config.js` empty there is no login. To turn it on:
@@ -50,6 +54,7 @@ css/tokens.css          design tokens (dark navy + orange; light theme for print
 css/components.css      design-system components (usc-* classes)
 css/app.css             layout, phone/laptop responsive rules, print/challan styles
 js/usc.js               shared helpers: ₹ formatting, shift detection, master lists
+js/lang.js              Hindi words for the screen; add new text here as "English = हिन्दी"
 js/config.js            which Firebase project to use; empty = this device only, no login
 js/cloud.js             login and rights (Malik / Munshi)
 firestore.rules         the same rights, enforced on the server; paste into the Firebase console

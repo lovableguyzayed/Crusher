@@ -103,6 +103,10 @@ dialog form { padding: var(--space-4); }
 .recovery { grid-column: 1 / -1; align-self: start; max-width: 560px; width: calc(100% - 32px); margin: var(--space-8) auto; }
 .recovery .usc-btn { flex: 1 1 100%; height: auto; min-height: 44px; }
 
+/* Hindi: letters are taller and must not be spaced apart */
+html[lang="hi"] :is(.usc-band, .section-title, .usc-table th, .usc-badge) { letter-spacing: 0; }
+html[lang="hi"] .topbar h1 { line-height: 1.35; }
+
 /* Login */
 .link-btn { font: inherit; padding: 0; border: 0; background: none; color: var(--link); text-decoration: underline; cursor: pointer; }
 [data-role="munshi"] :is([data-action^="del-"], [data-action="add-material"], [data-action="merge-party"], [data-action="edit-party"][data-id], [data-action="restore"], [data-action="import"], [data-action="demo"], [data-action="wipe"], #price-form [type="submit"]) { display: none !important; }

@@ -10,7 +10,7 @@
   var THEME_KEY = 'usc-theme';
   var DRAFT_KEY = 'usc-draft-v1';   // the unfinished new entry, apart from the register itself
   var BACKUP_KEY = 'usc-backup-v1'; // when the last backup was taken
-  var U = window.USC, S = window.USCStore, C = window.USCCloud;
+  var U = window.USC, S = window.USCStore, C = window.USCCloud, L = window.USCLang;
 
   // ---------- data ----------
   function defaults() {
@@ -389,6 +389,14 @@
   function readSmall(key) { try { return JSON.parse(localStorage.getItem(key)) || null; } catch (e) { return null; } }
   function writeSmall(key, v) { try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* only a convenience copy */ } }
 
+  // ---------- language ----------
+  function ask(question) { return window.confirm(L.text(question)); }
+  function langButtons() {
+    return '<div class="toolbar" role="group" aria-label="Language" data-keep>' + [['hi', 'हिन्दी'], ['en', 'English']].map(function (x) {
+      return '<button type="button" class="usc-btn' + (L.get() === x[0] ? ' usc-btn-primary' : '') + '" aria-pressed="' + (L.get() === x[0]) + '" data-action="lang" data-lang="' + x[0] + '" lang="' + x[0] + '">' + x[1] + '</button>';
+    }).join('') + '</div>';
+  }
+
   // ---------- login and rights ----------
   function userName() { return C.enabled && C.session() ? C.session().name : db.settings.user; }
   // Without a Firebase project there is no login and everyone may do everything, as before.
@@ -399,7 +407,7 @@
   var loginNote = '';
   function viewLogin() {
     return '<main class="recovery usc-card"><div class="usc-band">' + esc(db.settings.company) + '</div><form id="login-form" class="usc-card-body" novalidate>' +
-      (loginNote ? '<p class="danger-text" style="margin-top:0">' + esc(loginNote) + '</p>' : '') +
+      langButtons() + (loginNote ? '<p class="danger-text">' + esc(loginNote) + '</p>' : '') +
       '<div class="usc-stack" style="padding:0">' + field('Email or ID', input('login', '', 'autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"')) +
       field('Password', input('password', '', 'type="password" autocomplete="current-password"')) +
       '<label class="small"><input type="checkbox" data-show-password> Show password</label></div>' +
@@ -1086,6 +1094,7 @@
   function viewSettings() {
     var s = db.settings;
     return '<div class="grid two" style="align-items:start">' +
+      card('Language', '<div class="usc-card-body">' + langButtons() + '<p class="small muted" style="margin-bottom:0">Only for this phone or browser. Excel files, the challan and the WhatsApp message stay in English.</p></div>') +
       accountCard() + (!isMalik() ? '' : card('Company Details', '<form id="settings-form" class="usc-card-body"><div class="form-grid">' +
         field('Company Name', input('company', s.company), 'full') + field('Tagline', input('tagline', s.tagline), 'full') +
         field('Address', input('address', s.address), 'full') + field('GSTIN', input('gstin', s.gstin)) + field('Phone', input('phone', s.phone)) +
@@ -1459,7 +1468,7 @@
       try {
         if (fileMode === 'restore') {
           var d = normalise(parseData(reader.result));
-          if (!confirm('Replace all data in this browser with the backup (' + d.entries.length + ' entries)?')) return;
+          if (!ask('Replace all data in this browser with the backup (' + d.entries.length + ' entries)?')) return;
           var finish = function (ok) { if (ok) { markBackup(); toast('Backup restored'); } else toast('Backup ' + NOT_SAVED, 6000); render(); };
           if (damaged !== null) replaceAll(d).then(finish);
           else sync().then(function () { db = d; return save(); }).then(finish);
@@ -1533,16 +1542,16 @@
       case 'close-nav': appEl.classList.remove('nav-open'); break;
       case 'theme': setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); render(); break;
       case 'reset-entry': var wasEdit = !!state.editId; if (wasEdit) endEdit(); else { dropDraft(state.draft); state.draft = null; state.restored = ''; } if (wasEdit) location.hash = '#entry'; else render(); break;
-      case 'del-entry': if (confirm('Delete this entry?')) removeRow('entries', id); break;
+      case 'del-entry': if (ask('Delete this entry?')) removeRow('entries', id); break;
       case 'del-production': removeRow('production', id); break;
-      case 'del-payment': if (confirm('Delete this payment?')) removeRow('payments', id); break;
-      case 'del-expense': if (confirm('Delete this expense?')) removeRow('expenses', id); break;
-      case 'del-driver': if (confirm('Delete this driver?')) removeRow('drivers', id); break;
+      case 'del-payment': if (ask('Delete this payment?')) removeRow('payments', id); break;
+      case 'del-expense': if (ask('Delete this expense?')) removeRow('expenses', id); break;
+      case 'del-driver': if (ask('Delete this driver?')) removeRow('drivers', id); break;
       case 'del-material':
         var m = db.materials.find(function (x) { return x.name === t.getAttribute('data-name'); });
         if (!m) { render(); break; }
         if (db.entries.some(function (e) { return e.material === m.name; })) { toast(m.name + ' has sales entries and cannot be removed'); break; }
-        if (confirm('Remove ' + m.name + '?')) sync().then(function () { db.materials = db.materials.filter(function (x) { return x.name !== m.name; }); return save(); }).then(render); break;
+        if (ask('Remove ' + m.name + '?')) sync().then(function () { db.materials = db.materials.filter(function (x) { return x.name !== m.name; }); return save(); }).then(render); break;
       case 'add-material': materialDialog(); break;
       case 'add-production': productionDialog(); break;
       case 'add-expense': expenseDialog(); break;
@@ -1578,15 +1587,16 @@
         });
         break;
       case 'backup-later': writeSmall(BACKUP_KEY, Object.assign(readSmall(BACKUP_KEY) || {}, { later: today() })); render(); break;
-      case 'demo': if (db.entries.length && !confirm('Add demo entries on top of your existing data?')) break; sync().then(loadDemo); break;
-      case 'wipe': if (confirm('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && confirm('This cannot be undone. Delete everything?')) replaceAll(defaults()).then(function (ok) { if (ok) { writeSmall(DRAFT_KEY, null); dropOldCopy(); state.draft = state.parked = null; state.restored = ''; toast('All data deleted'); } render(); }); break;
+      case 'demo': if (db.entries.length && !ask('Add demo entries on top of your existing data?')) break; sync().then(loadDemo); break;
+      case 'wipe': if (ask('Delete ALL entries, customers, payments and expenses from this browser? Download a backup first if unsure.') && ask('This cannot be undone. Delete everything?')) replaceAll(defaults()).then(function (ok) { if (ok) { writeSmall(DRAFT_KEY, null); dropOldCopy(); state.draft = state.parked = null; state.restored = ''; toast('All data deleted'); } render(); }); break;
       case 'save-damaged': downloadText(damaged, 'StoneCrusher_Damaged_' + today() + '.json'); damagedKept = true; render(); break;
-      case 'start-empty': if (confirm('Start with an empty register? The damaged data will be removed from this device.')) replaceAll(defaults()).then(function (ok) { if (ok) dropOldCopy(); render(); }); break;
-      case 'sign-out': if (confirm('Log out from this phone? The register stays saved on it.')) { C.signOut(); loginNote = ''; render(); } break;
+      case 'start-empty': if (ask('Start with an empty register? The damaged data will be removed from this device.')) replaceAll(defaults()).then(function (ok) { if (ok) dropOldCopy(); render(); }); break;
+      case 'lang': L.set(t.getAttribute('data-lang')); render(); break;
+      case 'sign-out': if (ask('Log out from this phone? The register stays saved on it.')) { C.signOut(); loginNote = ''; render(); } break;
       case 'add-login': loginDialog(); break;
       case 'login-active':
         var on = !!t.getAttribute('data-on');
-        if (on || confirm('Stop the login of ' + t.getAttribute('data-name') + '?')) { t.disabled = true; C.setActive(id, on).then(function () { toast(on ? 'Login allowed again' : 'Login stopped'); loadMembers(); }, function (e) { t.disabled = false; toast(e.message, 6000); }); }
+        if (on || ask('Stop the login of ' + t.getAttribute('data-name') + '?')) { t.disabled = true; C.setActive(id, on).then(function () { toast(on ? 'Login allowed again' : 'Login stopped'); loadMembers(); }, function (e) { t.disabled = false; toast(e.message, 6000); }); }
         break;
       case 'forgot':
         var lf = document.getElementById('login-form'), le = lf.querySelector('[data-err]'), mail = lf.elements.login.value.trim();
