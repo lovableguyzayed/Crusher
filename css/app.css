@@ -211,6 +211,17 @@ dialog form { padding: var(--space-4); }
   /* the day's vehicles come before the summary tables */
   .day-summary { order: 1; }
 }
+/* The challan on a phone screen; on paper it keeps its full size. */
+@media screen and (max-width: 600px) {
+  .challan h2 { font-size: 26px; line-height: 28px; }
+  .challan table { font-size: 12px; }
+  .challan :is(th, td) { padding: 6px 4px; }
+  .challan th { font-size: 11px; }
+  .challan td.num { white-space: nowrap; }
+  .challan :is(th, td):first-child { display: none; }
+  .challan .signs { gap: 16px; }
+  .challan .signs div { min-width: 0; flex: 1; }
+}
 @media (max-width: 350px) {
   .topbar h1 { font-size: 16px; line-height: 20px; }
   .usc-table:not(.as-cards) :is(th, td) { padding-left: var(--space-2); padding-right: var(--space-2); }

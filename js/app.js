@@ -336,6 +336,7 @@
       excel: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 8l8 8M16 8l-8 8"/>',
       download: '<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>',
       upload: '<path d="M12 21V9M7 14l5-5 5 5M4 3h16"/>',
+      chat: '<path d="M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 21l2.1-5.4A8.5 8.5 0 1 1 21 11.5z"/>',
       print: '<path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
       user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.5-7 8-7s8 3 8 7"/>'
     }[name] || '';
@@ -1117,11 +1118,36 @@
     if (cr) out.push(three(cr) + ' Crore'); if (la) out.push(two(la) + ' Lakh'); if (th) out.push(two(th) + ' Thousand'); if (r) out.push(three(r));
     return 'Rupees ' + out.join(' ') + (p ? ' and ' + two(p) + ' Paise' : '') + ' Only';
   }
+  // The first usable mobile number in what was typed, the way WhatsApp wants it (country code, digits only), or ''.
+  function whatsappNumber(text) {
+    return String(text || '').split(/[,;\/&\n]|\bor\b/i).map(function (part) {
+      var abroad = /^\s*(\+|00)/.test(part), n = part.replace(/\D/g, '').replace(/^0+/, '');
+      if (/^[6-9]\d{9}$/.test(n) && !abroad) return '91' + n;
+      if (/^91[6-9]\d{9}$/.test(n)) return n;
+      return abroad && !/^91/.test(n) && n.length >= 8 && n.length <= 15 ? n : '';
+    }).find(Boolean) || '';
+  }
+  function challanNo(e) { return 'USC-' + e.date.replace(/-/g, '') + '-' + (e.token || db.entries.indexOf(e) + 1); }
+  function challanText(e) {
+    return [
+      ['*' + db.settings.company.toUpperCase() + '*', (isCredit(e) ? 'Credit' : 'Cash') + ' Challan ' + challanNo(e)],
+      ['Date: ' + fmtDate(e.date) + ' ' + e.time, 'Vehicle: *' + e.vehicle + '*', e.token && 'Token: ' + e.token, 'Party: ' + e.party, e.place && 'Destination: ' + e.place],
+      ['Material: ' + e.material, 'Weight: *' + ton(e.weight) + ' TON*', e.rate && 'Rate: ' + inr(e.rate) + ' / TON', 'Amount: *' + inr(e.amount) + '*', e.dala && 'Dala: ' + inr(e.dala), 'Payment: ' + (isCredit(e) ? 'Credit (Bill)' : e.mode)],
+      [db.settings.phone && 'Ph: ' + db.settings.phone]
+    ].map(function (part) { return part.filter(Boolean).join('\n'); }).filter(Boolean).join('\n\n');
+  }
+  // Opens WhatsApp with the message written; the person presses Send there.
+  function whatsappBar(e) {
+    var p = db.parties.find(function (x) { return x.name === e.party; }), to = whatsappNumber(p && p.phone), text = '?text=' + encodeURIComponent(challanText(e));
+    var link = function (number, label, main) { return '<a class="usc-btn' + (main ? ' usc-btn-primary' : '') + '" target="_blank" rel="noopener" href="https://wa.me/' + number + text + '">' + (main ? icon('chat') : '') + label + '</a>'; };
+    return '<div class="usc-card usc-card-body no-print"><div class="toolbar">' + link(to, 'Send on WhatsApp', true) + (to ? link('', 'Send to someone else') : p && isMalik() ? '<button class="usc-btn" data-action="edit-party" data-id="' + p.id + '">Add number</button>' : '') + '</div>' +
+      '<p class="small muted" style="margin:8px 0 0">' + (to ? 'Goes to ' + esc(e.party) + ' (+' + to + ').' : (p && p.phone ? 'The number saved for ' + esc(e.party) + ' (' + esc(p.phone) + ') is not a correct mobile number.' : 'No number is saved for ' + esc(e.party) + '.') + ' WhatsApp will ask whom to send it to.') + '</p></div>';
+  }
   function viewChallan(id) {
     var e = db.entries.find(function (x) { return x.id === id; });
     if (!e) return '<div class="empty">Entry not found. <a href="#sales">Back to sales</a></div>';
-    var s = db.settings, no = 'USC-' + e.date.replace(/-/g, '') + '-' + (e.token || db.entries.indexOf(e) + 1);
-    return '<div class="toolbar no-print"><a class="usc-btn" href="#sales">‹ Back</a><button class="usc-btn usc-btn-primary" data-action="print">' + icon('print') + 'Print / Save PDF</button></div>' +
+    var s = db.settings, no = challanNo(e);
+    return '<div class="toolbar no-print"><a class="usc-btn" href="#sales">‹ Back</a><button class="usc-btn" data-action="print">' + icon('print') + 'Print / Save PDF</button></div>' + whatsappBar(e) +
       '<article class="challan">' +
         '<h2>' + esc(s.company.toUpperCase()) + '</h2>' +
         '<div class="addr">' + esc(s.address) + (s.gstin ? ' · GSTIN: ' + esc(s.gstin) : '') + (s.phone ? ' · Ph: ' + esc(s.phone) : '') + '</div>' +
@@ -1133,7 +1159,7 @@
         (e.dala ? '<dt>Dala</dt><dd>' + inr(e.dala) + '</dd>' : '') + '</dl>' +
         '<table><thead><tr><th>S.No</th><th>Material</th><th class="num">Qty (TON)</th><th class="num">Royalty (TON)</th><th class="num">Rate (₹)</th><th class="num">Amount (₹)</th></tr></thead><tbody>' +
         '<tr><td>1</td><td>' + esc(e.material) + '</td><td class="num">' + ton(e.weight) + '</td><td class="num">' + ton(e.royalty) + '</td><td class="num">' + (e.rate ? ton(e.rate) : '—') + '</td><td class="num">' + ton(e.amount) + '</td></tr>' +
-        '<tr><td colspan="2"><b>Total</b></td><td class="num"><b>' + ton(e.weight) + '</b></td><td></td><td></td><td class="num"><b>' + inr(e.amount) + '</b></td></tr></tbody></table>' +
+        '<tr><td></td><td><b>Total</b></td><td class="num"><b>' + ton(e.weight) + '</b></td><td></td><td></td><td class="num"><b>' + inr(e.amount) + '</b></td></tr></tbody></table>' +
         '<div class="words"><b>Amount in words:</b> ' + amountWords(round2(e.amount)) + '</div>' +
         (e.remarks ? '<div class="words"><b>Remarks:</b> ' + esc(e.remarks) + '</div>' : '') +
         '<div class="signs"><div>Receiver’s Sign</div><div>For ' + esc(s.company) + '<br>Authorised Sign</div></div>' +
